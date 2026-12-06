@@ -30,7 +30,7 @@ jobs:
       - name: Install Codex for native config discovery smoke
         run: npm install --global @openai/codex@0.164.0
       - name: Restore NL Test cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .nl-test/cache.json
           key: nl-test-${{ runner.os }}-${{ github.sha }}
@@ -55,7 +55,7 @@ jobs:
       - name: Install Codex for native config discovery smoke
         run: npm install --global @openai/codex@0.164.0
       - name: Restore NL Test cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .nl-test/cache.json
           key: nl-test-${{ runner.os }}-${{ github.sha }}
