@@ -796,18 +796,18 @@ All notable changes to SessionMan are documented here. The format follows [Keep 
 - Structured errors and opt-in raw external-call debug logging.
 - Consistency audit covering CLI grammar, documentation, capabilities, and drivers.
 
-[Unreleased]: https://github.com/<OWNER>/sessionman/compare/v0.23.1...HEAD
-[0.23.1]: https://github.com/<OWNER>/sessionman/compare/v0.23.0...v0.23.1
-[0.15.6]: https://github.com/<OWNER>/sessionman/compare/v0.15.5...v0.15.6
-[0.15.5]: https://github.com/<OWNER>/sessionman/compare/v0.15.4...v0.15.5
-[0.5.0]: https://github.com/<OWNER>/sessionman/compare/v0.4.2...v0.5.0
-[0.4.2]: https://github.com/<OWNER>/sessionman/compare/v0.4.1...v0.4.2
-[0.4.1]: https://github.com/<OWNER>/sessionman/compare/v0.4.0...v0.4.1
-[0.4.0]: https://github.com/<OWNER>/sessionman/compare/v0.3.1...v0.4.0
-[0.3.1]: https://github.com/<OWNER>/sessionman/compare/v0.3.0...v0.3.1
-[0.3.0]: https://github.com/<OWNER>/sessionman/compare/v0.2.2...v0.3.0
-[0.2.2]: https://github.com/<OWNER>/sessionman/compare/v0.2.1...v0.2.2
-[0.2.1]: https://github.com/<OWNER>/sessionman/compare/v0.2.0...v0.2.1
-[0.2.0]: https://github.com/<OWNER>/sessionman/compare/v0.1.1...v0.2.0
-[0.1.1]: https://github.com/<OWNER>/sessionman/compare/v0.1.0...v0.1.1
-[0.1.0]: https://github.com/<OWNER>/sessionman/releases/tag/v0.1.0
+[Unreleased]: https://github.com/xhcz/sessionman/compare/v0.23.1...HEAD
+[0.23.1]: https://github.com/xhcz/sessionman/compare/v0.23.0...v0.23.1
+[0.15.6]: https://github.com/xhcz/sessionman/compare/v0.15.5...v0.15.6
+[0.15.5]: https://github.com/xhcz/sessionman/compare/v0.15.4...v0.15.5
+[0.5.0]: https://github.com/xhcz/sessionman/compare/v0.4.2...v0.5.0
+[0.4.2]: https://github.com/xhcz/sessionman/compare/v0.4.1...v0.4.2
+[0.4.1]: https://github.com/xhcz/sessionman/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/xhcz/sessionman/compare/v0.3.1...v0.4.0
+[0.3.1]: https://github.com/xhcz/sessionman/compare/v0.3.0...v0.3.1
+[0.3.0]: https://github.com/xhcz/sessionman/compare/v0.2.2...v0.3.0
+[0.2.2]: https://github.com/xhcz/sessionman/compare/v0.2.1...v0.2.2
+[0.2.1]: https://github.com/xhcz/sessionman/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/xhcz/sessionman/compare/v0.1.1...v0.2.0
+[0.1.1]: https://github.com/xhcz/sessionman/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/xhcz/sessionman/releases/tag/v0.1.0

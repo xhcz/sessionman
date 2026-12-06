@@ -53,7 +53,7 @@ The endpoint's JSON contract is `tag_name`, `draft`, `prerelease`, and `assets` 
 With Go 1.25 or newer:
 
 ```bash
-go install github.com/<OWNER>/sessionman/cmd/sm@latest
+go install github.com/xhcz/sessionman/cmd/sm@latest
 ```
 
 The binary is written to `GOBIN`, or to `GOPATH/bin` when `GOBIN` is unset.
@@ -66,7 +66,7 @@ Every release publishes archives for:
 - Linux on x86-64 and ARM64;
 - Windows on x86-64 and ARM64.
 
-Download the archive and `checksums.txt` from [GitHub Releases](https://github.com/<OWNER>/sessionman/releases). Verify the artifact before extracting it:
+Download the archive and `checksums.txt` from [GitHub Releases](https://github.com/xhcz/sessionman/releases). Verify the artifact before extracting it:
 
 ```bash
 sha256sum --check checksums.txt --ignore-missing
@@ -77,7 +77,7 @@ On macOS, use `shasum -a 256 <archive>` and compare the result with `checksums.t
 ## Build from source
 
 ```bash
-git clone https://github.com/<OWNER>/sessionman.git
+git clone https://github.com/xhcz/sessionman.git
 cd sessionMan
 make build
 ./bin/sm version

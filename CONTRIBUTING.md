@@ -16,7 +16,7 @@ Requirements:
 - The native agent CLI needed by any live integration you are changing
 
 ```bash
-git clone https://github.com/<OWNER>/sessionman.git
+git clone https://github.com/xhcz/sessionman.git
 cd sessionman
 make verify
 ```

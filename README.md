@@ -1,9 +1,9 @@
 # SessionMan
 
-[![CI](https://github.com/<OWNER>/sessionman/actions/workflows/ci.yml/badge.svg)](https://github.com/<OWNER>/sessionman/actions/workflows/ci.yml)
-[![CI platforms](https://img.shields.io/badge/CI%20platforms-Linux%20%7C%20macOS%20%7C%20Windows-2ea44f)](https://github.com/<OWNER>/sessionman/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/<OWNER>/sessionman?display_name=tag)](https://github.com/<OWNER>/sessionman/releases)
-[![License](https://img.shields.io/github/license/<OWNER>/sessionman)](LICENSE)
+[![CI](https://github.com/xhcz/sessionman/actions/workflows/ci.yml/badge.svg)](https://github.com/xhcz/sessionman/actions/workflows/ci.yml)
+[![CI platforms](https://img.shields.io/badge/CI%20platforms-Linux%20%7C%20macOS%20%7C%20Windows-2ea44f)](https://github.com/xhcz/sessionman/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/xhcz/sessionman?display_name=tag)](https://github.com/xhcz/sessionman/releases)
+[![License](https://img.shields.io/github/license/xhcz/sessionman)](LICENSE)
 
 [Website](https://sessionman.dev/)
 
@@ -190,12 +190,12 @@ Downloads the release artifact for the current platform, verifies its SHA-256 ch
 ### Go
 
 ```bash
-go install github.com/<OWNER>/sessionman/cmd/sm@latest
+go install github.com/xhcz/sessionman/cmd/sm@latest
 ```
 
 The installed executable is `sm`.
 
-Prebuilt archives for macOS, Linux, and Windows are on the [releases page](https://github.com/<OWNER>/sessionman/releases). See [installation](docs/installation.md) for version pinning, verification, Windows setup, and source builds.
+Prebuilt archives for macOS, Linux, and Windows are on the [releases page](https://github.com/xhcz/sessionman/releases). See [installation](docs/installation.md) for version pinning, verification, Windows setup, and source builds.
 
 Run `sm update` to immediately check for and install the latest stable release, bypassing the daily cache. Interactive bare `sm` checks for a stable update at most once a day and asks before installing it. A successful update exits without starting a session. Set `SM_NO_UPDATE_CHECK=1` to disable the startup check and prompt. Agent commands, MCP, and other non-interactive invocations never check for updates.
 

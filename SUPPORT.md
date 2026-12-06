@@ -1,6 +1,6 @@
 # Support
 
-Use [GitHub Issues](https://github.com/<OWNER>/sessionman/issues) for reproducible bugs and focused feature requests.
+Use [GitHub Issues](https://github.com/xhcz/sessionman/issues) for reproducible bugs and focused feature requests.
 
 Before opening an issue:
 
