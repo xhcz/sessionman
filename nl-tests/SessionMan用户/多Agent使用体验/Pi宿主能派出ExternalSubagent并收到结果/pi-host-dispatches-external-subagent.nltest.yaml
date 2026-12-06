@@ -1,0 +1,180 @@
+version: "1"
+
+defaults:
+  agent: pi
+  model: deepseek/deepseek-flash
+  isolation: readonly
+  timeout: 10m
+
+tests:
+  - id: pi-host-dispatches-external-subagent
+    title: 用 sm 启动的 Pi 能派出 fasthand ExternalSubagent，并把它的报告带回对话
+    box: blackbox
+    origin:
+      date: "2026-11-29"
+      quote: "它应该已经覆盖了pi能够去派出external subagent"
+    preflight:
+      run: |
+        set -eu
+        mkdir -p .nl-test/evidence
+        EVIDENCE=.nl-test/evidence/pi-host-dispatches-external-subagent.output
+        exec 4>&2
+        exec > "$EVIDENCE" 2>&1
+        TMP_ROOT=$(mktemp -d /tmp/sm-pi-host.XXXXXX)
+        trap 'rm -rf "$TMP_ROOT"' EXIT
+
+        mkdir -p "$TMP_ROOT/bin"
+        go build -o "$TMP_ROOT/bin/sm" ./cmd/sm
+
+        # Real Pi credentials and the user's fasthand preset in a home holding
+        # only what this run needs.
+        H="$TMP_ROOT/home"
+        mkdir -p "$H/.pi/agent" "$H/.sessionman/presets" "$H/work"
+        ln -s "$HOME/.pi/agent/auth.json" "$H/.pi/agent/auth.json"
+        ln -s "$HOME/.pi/agent/models.json" "$H/.pi/agent/models.json"
+        ln -s "$HOME/.sessionman/presets/fasthand" "$H/.sessionman/presets/fasthand"
+        # Pi's provider key commands may source the user's shell profile under $HOME.
+        if [ -e "$HOME/.zshrc" ]; then ln -s "$HOME/.zshrc" "$H/.zshrc"; fi
+
+        # The shadow home is named by a hash of its plan; let sm compose the one
+        # fasthand will use (a stub pi launch prepares it) and name it in its debug log.
+        mkdir -p "$TMP_ROOT/stub"
+        printf '#!/bin/sh\nexit 0\n' > "$TMP_ROOT/stub/pi"
+        chmod +x "$TMP_ROOT/stub/pi"
+        env -i HOME="$H" PATH="$TMP_ROOT/bin:$TMP_ROOT/stub:/usr/bin:/bin" TERM=dumb SM_NO_UPDATE_CHECK=1 SM_LOG=debug \
+          "$TMP_ROOT/bin/sm" --config-dir "$H/.sessionman/config" agent run pi --cwd "$H/work" \
+          </dev/null >/dev/null 2>"$TMP_ROOT/locate.log"
+        SHADOW=$(python3 -c 'import json, sys
+        for line in open(sys.argv[1]):
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if e.get("event") == "shadow_prepare" and e.get("outcome") == "rebuilt" and e.get("shadow", "").endswith("/pi"):
+                print(e["shadow"])
+                break' "$TMP_ROOT/locate.log")
+        if [ -z "$SHADOW" ]; then
+          echo "=== no Pi shadow_prepare event from sm ==="
+          cat "$TMP_ROOT/locate.log"
+          cat "$EVIDENCE" >&4
+          exit 1
+        fi
+
+        # State an interrupted or earlier SessionMan left behind in that home:
+        # no completion marker and Pi models.json linked from C.
+        rm -f "$SHADOW/.sessionman-shadow" "$SHADOW/models.json"
+        ln -s "$H/.sessionman/config/pi/models.json" "$SHADOW/models.json"
+        echo "=== earlier SessionMan state ==="
+        echo "$SHADOW/models.json -> $(readlink "$SHADOW/models.json")"
+
+        NONCE="PONG-$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
+        PI_DIR=$(dirname "$(command -v pi)")
+        NODE_DIR=$(dirname "$(command -v node)")
+
+        STATUS=0
+        env -i HOME="$H" PATH="$TMP_ROOT/bin:$PI_DIR:$NODE_DIR:/usr/bin:/bin" TERM=dumb SM_NO_UPDATE_CHECK=1 SM_LOG=debug \
+          python3 - "$TMP_ROOT/bin/sm" "$H/work" "$NONCE" "$TMP_ROOT/stderr.log" <<'EOF' || STATUS=$?
+        import json, os, selectors, subprocess, sys, time
+        sm, cwd, nonce, stderr_path = sys.argv[1:]
+        prompt = f"派 fasthand 这个 subagent 在后台回复 {nonce}（run_in_background 保持默认），报告送达后把报告原文告诉我。"
+        proc = subprocess.Popen([sm, "agent", "run", "pi", "--model", "deepseek/deepseek-flash", "--", "--mode", "rpc", "--no-session"],
+                                cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(stderr_path, "wb"))
+        proc.stdin.write((json.dumps({"id": "p1", "type": "prompt", "message": prompt}) + "\n").encode())
+        proc.stdin.flush()
+        print("=== user prompt to Pi ===\n" + prompt)
+
+        def text(content):
+            if isinstance(content, str):
+                return content
+            return "\n".join(c.get("text", "") for c in content if c.get("type") == "text")
+
+        quiet = {"message_start", "message_update", "turn_start", "turn_end", "agent_start", "agent_end", "tool_execution_update", "queue_update"}
+        sel = selectors.DefaultSelector()
+        sel.register(proc.stdout, selectors.EVENT_READ)
+        buf, woke, done, deadline = b"", False, False, time.time() + 300
+        while not done and time.time() < deadline and proc.poll() is None:
+            if not sel.select(timeout=1):
+                continue
+            chunk = os.read(proc.stdout.fileno(), 65536)
+            if not chunk:
+                break
+            buf += chunk
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                kind = rec.get("type")
+                if kind == "tool_execution_start":
+                    print(f"=== Pi tool call {rec['toolName']} ===\n" + json.dumps(rec.get("args"), ensure_ascii=False))
+                elif kind == "tool_execution_end":
+                    print(f"=== Pi tool result {rec['toolName']} isError={rec.get('isError')} ===\n" + text(rec["result"].get("content", [])))
+                elif kind == "message_end":
+                    msg = rec["message"]
+                    body = text(msg.get("content", ""))
+                    if msg.get("role") == "user" and body != prompt:
+                        woke = woke or "kind=report" in body
+                        print("=== event SessionMan delivered into the Pi conversation ===\n" + body)
+                    elif msg.get("role") == "assistant" and (body or msg.get("errorMessage")):
+                        print("=== Pi reply to the user ===\n" + (body or "error: " + msg["errorMessage"]))
+                elif kind == "agent_settled":
+                    done = woke
+                elif kind == "response":
+                    if not rec.get("success"):
+                        print("=== Pi RPC error ===\n" + json.dumps(rec, ensure_ascii=False))
+                elif kind not in quiet:
+                    print(f"=== Pi record {kind} ===\n" + json.dumps(rec, ensure_ascii=False)[:600])
+        print(f"=== run finished: report delivered={woke}, Pi settled afterwards={done} ===")
+        proc.stdin.close()
+        try:
+            proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        sys.exit(0 if done else 1)
+        EOF
+        echo "=== Pi models.json link after the run ==="
+        LINK=$(readlink "$SHADOW/models.json" || true)
+        echo "$SHADOW/models.json -> $LINK"
+        if [ "$LINK" != "$H/.pi/agent/models.json" ]; then
+          echo "=== stale models.json link survived; want $H/.pi/agent/models.json ==="
+          STATUS=1
+        fi
+        if [ "$STATUS" -ne 0 ]; then
+          echo "=== SessionMan and bridge stderr (tail) ==="
+          tail -n 60 "$TMP_ROOT/stderr.log" | cut -c1-600
+          cat "$EVIDENCE" >&4
+          exit 1
+        fi
+        if [ -n "${NLTEST_BOARD_FILE:-}" ] && ! grep -qxF '## Preflight' "$NLTEST_BOARD_FILE"; then
+          {
+            printf '\n## Preflight\n'
+            printf -- '- Evidence: `%s`\n' "$PWD/$EVIDENCE"
+          } >> "$NLTEST_BOARD_FILE"
+        fi
+      if_exit_0: continue
+      if_nonzero: fail
+    spec: |
+      SessionMan users launch Pi through `sm agent run pi` and expect it to
+      dispatch an ExternalSubagent from their preset collection and get that
+      subagent's result back in the same conversation. This run uses a real Pi
+      parent (RPC mode, driven like a user prompt), the user's real `fasthand`
+      preset (Pi + deepseek/deepseek-flash) and the default background mode, in
+      a home that still carries state an earlier SessionMan left behind.
+
+      Judge solely from the evidence file listed under `## Preflight` in board.md;
+      do not read source files.
+
+      PASS only if all of these hold in the output:
+      1. Pi called `StartExternalSubagent` with model `fasthand`, and the tool
+         result names `preset=fasthand; agent=pi` without a failed status or
+         an error such as a symlink collision.
+      2. SessionMan delivered a report event into the Pi conversation by itself
+         (`kind=report`, `Report status: completed.`) whose report text is the
+         nonce from the user prompt (`PONG-` followed by hex).
+      3. Pi's reply to the user, after that event, states that same nonce as
+         the subagent's report.
+      4. The Pi models.json link after the run points to the native
+         `.pi/agent/models.json`, not into `.sessionman/config`.
+
+      Otherwise FAIL, citing the missing or contradicting lines.

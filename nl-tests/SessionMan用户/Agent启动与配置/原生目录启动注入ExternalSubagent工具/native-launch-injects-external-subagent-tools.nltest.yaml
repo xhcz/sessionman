@@ -1,0 +1,102 @@
+version: "1"
+
+defaults:
+  agent: pi
+  model: deepseek/deepseek-flash
+  isolation: readonly
+  timeout: 5m
+
+tests:
+  - id: native-launch-injects-external-subagent-tools
+    title: 不指定统一托管目录使用 sm 启动 Agent 时，ExternalSubagent 工具应被自动注入
+    box: blackbox
+    origin:
+      date: "2026-11-28"
+      quote: "当不指定统一托管目录，使用sm启动Agent的时候，External subagent的工具应该被输入。"
+    context:
+      - README.md
+      - docs/subagents.md
+    preflight:
+      run: |
+        set -eu
+        mkdir -p .nl-test/evidence
+        EVIDENCE=.nl-test/evidence/native-launch-injects-external-subagent-tools.output
+        exec > "$EVIDENCE" 2>&1
+        set -x
+        TMP_ROOT=$(mktemp -d /tmp/sm-native-subagent.XXXXXX)
+        trap 'rm -rf "$TMP_ROOT"' EXIT
+
+        SM_BIN="$TMP_ROOT/sm"
+        go build -o "$SM_BIN" ./cmd/sm
+
+        FAKE_HOME="$TMP_ROOT/home"
+        TMP_BIN="$TMP_ROOT/bin"
+        mkdir -p \
+          "$FAKE_HOME/.claude" \
+          "$FAKE_HOME/.codex" \
+          "$FAKE_HOME/.gemini" \
+          "$TMP_BIN"
+
+        echo '{}' > "$FAKE_HOME/.codex/auth.json"
+
+        for a in agy claude codex; do
+          cat > "$TMP_BIN/$a" <<'EOF'
+        #!/bin/sh
+        echo "ARGV: $*"
+        echo "SM_MCP_CWD=${SM_MCP_CWD:-}"
+        if [ -d "$HOME/.gemini/config/plugins/sessionman" ]; then
+          echo "--- agy native plugin files ---"
+          ls -1 "$HOME/.gemini/config/plugins/sessionman"
+          if [ -f "$HOME/.gemini/config/plugins/sessionman/mcp_config.json" ]; then
+            echo "--- file: agy plugin mcp_config.json ---"
+            cat "$HOME/.gemini/config/plugins/sessionman/mcp_config.json"
+            echo ""
+          fi
+        fi
+        EOF
+          chmod +x "$TMP_BIN/$a"
+        done
+        for a in agy claude codex; do
+          echo "=== agent: $a (no SM_CONFIG_DIR) ==="
+          env -i \
+            HOME="$FAKE_HOME" \
+            PATH="$TMP_BIN:/usr/bin:/bin" \
+            SM_NO_UPDATE_CHECK=1 \
+            "$SM_BIN" agent run "$a" 2>&1
+        done
+        cp "$FAKE_HOME/.codex/auth.json" .nl-test/evidence/native-codex-auth.json
+        cp -R "$TMP_BIN" .nl-test/evidence/native-fake-agents
+        if [ -n "${NLTEST_BOARD_FILE:-}" ] && ! grep -qxF '## Preflight' "$NLTEST_BOARD_FILE"; then
+          {
+            printf '\n## Preflight\n'
+            printf -- '- Evidence: `%s`\n' "$PWD/$EVIDENCE"
+            printf -- '- Evidence: `%s`\n' "$PWD/.nl-test/evidence/native-codex-auth.json"
+            printf -- '- Evidence: `%s`\n' "$PWD/.nl-test/evidence/native-fake-agents/agy"
+            printf -- '- Evidence: `%s`\n' "$PWD/.nl-test/evidence/native-fake-agents/claude"
+            printf -- '- Evidence: `%s`\n' "$PWD/.nl-test/evidence/native-fake-agents/codex"
+          } >> "$NLTEST_BOARD_FILE"
+        fi
+      if_exit_0: continue
+      if_nonzero: fail
+    spec: |
+      SessionMan users who launch a core Agent (`agy`, `claude`, or `codex`)
+      with `sm agent run <agent>` and no unified config directory
+      (`SM_CONFIG_DIR` unset) expect that Agent to come up offering them
+      SessionMan's ExternalSubagent tools (Start/Send/Stop/List
+      ExternalSubagent) with no extra setup. Which tools an Agent offers is
+      decided entirely by what it receives at launch: its arguments,
+      environment, and plugin files. The preflight captures exactly that with
+      stand-in Agent executables into the evidence files listed under
+      `## Preflight` in board.md. Judge this expectation solely from that
+      captured launch output, `README.md`, and `docs/subagents.md`; **do not
+      inspect `.go` source files**.
+
+      Do not use source contents as judgment evidence. Judge only that captured launch output,
+      `README.md`, and `docs/subagents.md`.
+
+      检查要点：
+      1. `agy`：必须在 `$HOME/.gemini/config/plugins/sessionman/` 挂载 SessionMan 插件（`mcp_config.json` 中注册 `sessionman` MCP，命令指向 `sm mcp __agy_serve`），且注入 `SM_MCP_CWD` 环境变量。
+      2. `claude`：必须在启动参数中通过 `--mcp-config` 注入 `sessionman` MCP（`mcp serve`），并通过 `--allowedTools` 放行 `mcp__sessionman__StartExternalSubagent`、`mcp__sessionman__SendExternalSubagentMessage`、`mcp__sessionman__StopExternalSubagent`、`mcp__sessionman__ListExternalSubagentSessions`。
+      3. `codex`：必须在启动参数中通过 `-c mcp_servers.sessionman.command=...` 与 `-c mcp_servers.sessionman.args=["mcp","serve"]` 注入 `sessionman` MCP。
+
+      若这 3 个核心 Agent 均满足上述注入要求，判 PASS；否则判 FAIL 并列出缺失或不一致的具体 Agent 与证据。

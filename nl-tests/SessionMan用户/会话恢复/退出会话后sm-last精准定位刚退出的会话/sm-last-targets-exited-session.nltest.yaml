@@ -1,0 +1,780 @@
+version: "1"
+
+defaults:
+  agent: pi
+  model: deepseek/deepseek-flash
+  box: blackbox
+  isolation: readonly
+  timeout: 3m
+
+tests:
+  - id: sm-last-targets-exited-session
+    title: 退出交互式会话后，运行 sm last 精准恢复刚退出的会话且不污染用户配置目录
+    box: blackbox
+    isolation: readonly
+    timeout: 3m
+    origin:
+      date: "2026-12-03"
+      quote: "退出某个 Agent 会话后，运行 sm last 精准恢复刚刚退出的那个会话，且不会留下用户级配置目录污染。"
+    preflight:
+      run: |
+        set -eu
+
+        TMP_ROOT=$(mktemp -d /tmp/sm-last-blackbox.XXXXXX)
+        trap 'rm -rf "$TMP_ROOT"' EXIT
+
+        FAKE_HOME="$TMP_ROOT/home"
+        WORKSPACE="$TMP_ROOT/workspace"
+        TMP_BIN="$TMP_ROOT/bin"
+        TMP_SUBTMP="$TMP_ROOT/tmp"
+        LOG_DIR="$TMP_ROOT/logs"
+        SYNC_DIR="$TMP_ROOT/sync"
+
+        mkdir -p \
+          "$FAKE_HOME/.claude" \
+          "$FAKE_HOME/.codex" \
+          "$FAKE_HOME/.pi/agent" \
+          "$FAKE_HOME/.gemini/config/plugins" \
+          "$FAKE_HOME/.agents/skills" \
+          "$FAKE_HOME/.sessionman/presets/01-agy" \
+          "$FAKE_HOME/.sessionman/presets/02-claude" \
+          "$FAKE_HOME/.sessionman/presets/03-codex" \
+          "$FAKE_HOME/.sessionman/presets/04-pi" \
+          "$WORKSPACE" \
+          "$TMP_BIN" \
+          "$TMP_SUBTMP" \
+          "$LOG_DIR" \
+          "$SYNC_DIR"
+
+        PYTHON_BIN=$(command -v python3)
+        NODE_BIN=$(command -v node)
+        SAFE_PATH="$TMP_BIN:$(dirname "$PYTHON_BIN"):$(dirname "$NODE_BIN"):/usr/local/bin:/usr/bin:/bin"
+
+        # Build the sm binary under test into the isolated temp bin directory.
+        go build -trimpath -o "$TMP_BIN/sm" ./cmd/sm
+
+        # Plant sentinel files across user-level config directories before taking the BEFORE snapshot.
+        printf '{"sentinel":"claude"}\n' > "$FAKE_HOME/.claude/settings.json"
+        printf '{"sentinel":"claude-json"}\n' > "$FAKE_HOME/.claude.json"
+        printf 'sentinel = "codex"\n' > "$FAKE_HOME/.codex/config.toml"
+        printf '{"sentinel":"codex-auth"}\n' > "$FAKE_HOME/.codex/auth.json"
+        printf '{"sentinel":"pi"}\n' > "$FAKE_HOME/.pi/agent/settings.json"
+        printf '{"sentinel":"agy"}\n' > "$FAKE_HOME/.gemini/settings.json"
+        printf '# sentinel skill\n' > "$FAKE_HOME/.agents/skills/sentinel.md"
+        printf 'sentinel: true\n' > "$FAKE_HOME/.sessionman/config.yaml"
+
+        cat > "$FAKE_HOME/.sessionman/presets/01-agy/PRESET.md" <<'EOF'
+        ---
+        agent: agy
+        model: gemini-2.5-pro
+        ---
+
+        Test preset for agy
+        EOF
+
+        cat > "$FAKE_HOME/.sessionman/presets/02-claude/PRESET.md" <<'EOF'
+        ---
+        agent: claude
+        model: sonnet
+        ---
+
+        Test preset for claude
+        EOF
+
+        cat > "$FAKE_HOME/.sessionman/presets/03-codex/PRESET.md" <<'EOF'
+        ---
+        agent: codex
+        model: gpt-5
+        ---
+
+        Test preset for codex
+        EOF
+
+        cat > "$FAKE_HOME/.sessionman/presets/04-pi/PRESET.md" <<'EOF'
+        ---
+        agent: pi
+        model: openai/gpt-4o
+        ---
+
+        Test preset for pi
+        EOF
+
+        # Node runner that loads Pi's real mounted --extension sessionman-bridge.ts
+        # and fires session_start / session_shutdown lifecycle events.
+        cat > "$TMP_ROOT/pi_ext_runner.mjs" <<'EOF'
+        import { pathToFileURL } from "node:url";
+
+        const [extPath, ...sessionIds] = process.argv.slice(2);
+        if (!extPath) {
+          console.error("missing pi extension path");
+          process.exit(1);
+        }
+        const mod = await import(pathToFileURL(extPath).href);
+        const handlers = new Map();
+        const fakePi = {
+          on(event, fn) {
+            if (!handlers.has(event)) handlers.set(event, []);
+            handlers.get(event).push(fn);
+          },
+          registerTool() {},
+          async sendUserMessage() {},
+        };
+        mod.default(fakePi);
+        for (const sid of sessionIds) {
+          const ctx = { sessionManager: { getSessionId: () => sid } };
+          for (const fn of handlers.get("session_start") ?? []) {
+            await fn({}, ctx);
+          }
+        }
+        for (const fn of handlers.get("session_shutdown") ?? []) {
+          await fn({}, {});
+        }
+        EOF
+
+        # Shared realistic shim driver for claude, codex, agy, and pi.
+        cat > "$TMP_ROOT/shim_helper.py" <<'EOF'
+        import json
+        import os
+        import pathlib
+        import sqlite3
+        import subprocess
+        import sys
+        import time
+        import tomllib
+
+
+        def fail(msg):
+            sys.stderr.write(f"SHIM ERROR: {msg}\n")
+            sys.exit(2)
+
+
+        def encode_varint(n):
+            out = bytearray()
+            while True:
+                b = n & 0x7F
+                n >>= 7
+                if n:
+                    out.append(b | 0x80)
+                else:
+                    out.append(b)
+                    return bytes(out)
+
+
+        def pb_int(field_num, value):
+            return encode_varint((field_num << 3) | 0) + encode_varint(value)
+
+
+        def pb_bytes(field_num, payload):
+            return encode_varint((field_num << 3) | 2) + encode_varint(len(payload)) + payload
+
+
+        def pb_str(field_num, text):
+            return pb_bytes(field_num, text.encode("utf-8"))
+
+
+        def write_claude_session(home, cwd, sid):
+            proj_dir = pathlib.Path(home) / ".claude" / "projects" / cwd.replace("/", "-")
+            proj_dir.mkdir(parents=True, exist_ok=True)
+            path = proj_dir / f"{sid}.jsonl"
+            ts1 = "2026-12-03T10:00:00.000Z"
+            ts2 = "2026-12-03T10:00:01.000Z"
+            records = [
+                {
+                    "type": "user",
+                    "sessionId": sid,
+                    "cwd": cwd,
+                    "timestamp": ts1,
+                    "uuid": f"u-{sid}",
+                    "parentUuid": "",
+                    "version": "1",
+                    "userType": "external",
+                    "isSidechain": False,
+                    "entrypoint": "cli",
+                    "message": {"role": "user", "content": f"hello claude {sid}"},
+                },
+                {
+                    "type": "assistant",
+                    "sessionId": sid,
+                    "cwd": cwd,
+                    "timestamp": ts2,
+                    "uuid": f"a-{sid}",
+                    "parentUuid": f"u-{sid}",
+                    "version": "1",
+                    "userType": "external",
+                    "isSidechain": False,
+                    "entrypoint": "cli",
+                    "message": {
+                        "role": "assistant",
+                        "model": "sonnet",
+                        "stop_reason": "end_turn",
+                        "content": [{"type": "text", "text": f"reply claude {sid}"}],
+                    },
+                },
+            ]
+            with path.open("w", encoding="utf-8") as f:
+                for rec in records:
+                    f.write(json.dumps(rec) + "\n")
+
+
+        def write_codex_session(home, cwd, sid):
+            sess_dir = pathlib.Path(home) / ".codex" / "sessions" / "2026" / "12" / "03"
+            sess_dir.mkdir(parents=True, exist_ok=True)
+            path = sess_dir / f"rollout-2026-12-03T10-00-00-{sid}.jsonl"
+            ts1 = "2026-12-03T10:00:00.000Z"
+            ts2 = "2026-12-03T10:00:01.000Z"
+            records = [
+                {
+                    "type": "session_meta",
+                    "timestamp": ts1,
+                    "payload": {
+                        "id": sid,
+                        "session_id": sid,
+                        "cwd": cwd,
+                        "timestamp": ts1,
+                        "originator": "codex",
+                        "cli_version": "0.163.0",
+                        "source": "cli",
+                        "model_provider": "openai",
+                    },
+                },
+                {
+                    "type": "response_item",
+                    "timestamp": ts1,
+                    "payload": {
+                        "type": "message",
+                        "role": "user",
+                        "content": [{"type": "input_text", "text": f"hello codex {sid}"}],
+                    },
+                },
+                {
+                    "type": "response_item",
+                    "timestamp": ts2,
+                    "payload": {
+                        "type": "message",
+                        "role": "assistant",
+                        "id": f"a-{sid}",
+                        "content": [{"type": "output_text", "text": f"reply codex {sid}"}],
+                    },
+                },
+            ]
+            with path.open("w", encoding="utf-8") as f:
+                for rec in records:
+                    f.write(json.dumps(rec) + "\n")
+
+
+        def write_pi_session(home, cwd, sid):
+            clean = cwd.lstrip("/\\").replace("/", "-").replace("\\", "-").replace(":", "-")
+            sess_dir = pathlib.Path(home) / ".pi" / "agent" / "sessions" / f"--{clean}--"
+            sess_dir.mkdir(parents=True, exist_ok=True)
+            path = sess_dir / f"{sid}.jsonl"
+            ts1 = "2026-12-03T10:00:00.000Z"
+            ts2 = "2026-12-03T10:00:01.000Z"
+            records = [
+                {"type": "session", "version": 3, "id": sid, "cwd": cwd, "timestamp": ts1},
+                {
+                    "type": "message",
+                    "id": f"u-{sid}",
+                    "parentId": None,
+                    "timestamp": ts1,
+                    "message": {
+                        "role": "user",
+                        "timestamp": 1796292000000,
+                        "content": [{"type": "text", "text": f"hello pi {sid}"}],
+                    },
+                },
+                {
+                    "type": "message",
+                    "id": f"a-{sid}",
+                    "parentId": f"u-{sid}",
+                    "timestamp": ts2,
+                    "message": {
+                        "role": "assistant",
+                        "timestamp": 1796292001000,
+                        "model": "openai/gpt-4o",
+                        "stopReason": "stop",
+                        "content": [{"type": "text", "text": f"reply pi {sid}"}],
+                        "usage": {
+                            "input": 0,
+                            "output": 0,
+                            "cacheRead": 0,
+                            "cacheWrite": 0,
+                            "reasoning": 0,
+                            "totalTokens": 0,
+                            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0},
+                        },
+                    },
+                },
+            ]
+            with path.open("w", encoding="utf-8") as f:
+                for rec in records:
+                    f.write(json.dumps(rec) + "\n")
+
+
+        def write_agy_session(home, cwd, sid):
+            conv_dir = pathlib.Path(home) / ".gemini" / "antigravity-cli" / "conversations"
+            conv_dir.mkdir(parents=True, exist_ok=True)
+            db_path = conv_dir / f"{sid}.db"
+            if db_path.exists():
+                db_path.unlink()
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.execute("PRAGMA user_version = 1")
+                conn.execute(
+                    "CREATE TABLE trajectory_meta (trajectory_id text PRIMARY KEY, cascade_id text, trajectory_type integer, source integer)"
+                )
+                conn.execute(
+                    "CREATE TABLE trajectory_metadata_blob (id text PRIMARY KEY DEFAULT 'main', data blob)"
+                )
+                conn.execute(
+                    "CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, has_subtrajectory numeric NOT NULL DEFAULT false, metadata blob, error_details blob, permissions blob, task_details blob, render_info blob, step_payload blob, step_format integer NOT NULL DEFAULT 0)"
+                )
+                conn.execute(
+                    "INSERT INTO trajectory_meta (trajectory_id, cascade_id, trajectory_type, source) VALUES (?, ?, 0, 0)",
+                    (sid, sid),
+                )
+                ts_pb = pb_int(1, 1796292000) + pb_int(2, 0)
+                meta_blob = pb_bytes(2, ts_pb) + pb_str(7, f"file://{cwd}")
+                conn.execute(
+                    "INSERT INTO trajectory_metadata_blob (id, data) VALUES ('main', ?)",
+                    (meta_blob,),
+                )
+                step_meta = pb_bytes(1, ts_pb)
+                user_msg = pb_str(2, f"hello agy {sid}")
+                step_payload = pb_int(1, 14) + pb_bytes(5, step_meta) + pb_bytes(19, user_msg)
+                conn.execute(
+                    "INSERT INTO steps (idx, step_type, status, step_payload, step_format) VALUES (0, 14, 0, ?, 0)",
+                    (step_payload,),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+
+        def find_flag_value(args, flag):
+            for i, a in enumerate(args):
+                if a == flag and i + 1 < len(args):
+                    return args[i + 1]
+            return ""
+
+
+        def find_codex_resume_id(args):
+            for i, a in enumerate(args):
+                if a == "resume" and i + 1 < len(args):
+                    return args[i + 1]
+            return ""
+
+
+        def run_shell_hook(cmd, payload_obj):
+            res = subprocess.run(
+                ["/bin/sh", "-c", cmd],
+                input=json.dumps(payload_obj),
+                text=True,
+                capture_output=True,
+            )
+            if res.returncode != 0:
+                fail(f"SessionStart hook failed ({res.returncode}): cmd={cmd!r} stderr={res.stderr!r}")
+
+
+        def extract_claude_hook(args):
+            plugin_dir = find_flag_value(args, "--plugin-dir")
+            if not plugin_dir:
+                fail(f"claude missing --plugin-dir in args: {args}")
+            hooks_path = pathlib.Path(plugin_dir) / "hooks" / "hooks.json"
+            if not hooks_path.is_file():
+                fail(f"claude hooks.json not found at {hooks_path}")
+            data = json.loads(hooks_path.read_text(encoding="utf-8"))
+            groups = data.get("hooks", {}).get("SessionStart", [])
+            if not groups or not groups[0].get("hooks"):
+                fail(f"claude hooks.json missing SessionStart command: {data}")
+            return groups[0]["hooks"][0]["command"]
+
+
+        def extract_codex_hook(args):
+            for i, a in enumerate(args):
+                opt = ""
+                if a in ("-c", "--config") and i + 1 < len(args):
+                    opt = args[i + 1]
+                elif a.startswith("-c="):
+                    opt = a[3:]
+                elif a.startswith("--config="):
+                    opt = a[9:]
+                if opt.startswith("hooks.SessionStart="):
+                    rhs = opt.split("=", 1)[1]
+                    parsed = tomllib.loads("value = " + rhs)
+                    groups = parsed["value"]
+                    if not groups or not groups[-1].get("hooks"):
+                        fail(f"codex hooks.SessionStart missing command: {opt}")
+                    return groups[-1]["hooks"][0]["command"]
+            fail(f"codex missing -c hooks.SessionStart=... in args: {args}")
+
+
+        def extract_agy_hook(home):
+            hooks_path = pathlib.Path(home) / ".gemini" / "config" / "plugins" / "sessionman" / "hooks.json"
+            if not hooks_path.is_file():
+                fail(f"agy plugin hooks.json not found at {hooks_path}")
+            data = json.loads(hooks_path.read_text(encoding="utf-8"))
+            entries = data.get("sessionman", {}).get("SessionStart", [])
+            if not entries or not entries[0].get("command"):
+                fail(f"agy hooks.json missing SessionStart command: {data}")
+            return entries[0]["command"]
+
+
+        def write_native_session(agent, home, cwd, sid):
+            if agent == "claude":
+                write_claude_session(home, cwd, sid)
+            elif agent == "codex":
+                write_codex_session(home, cwd, sid)
+            elif agent == "pi":
+                write_pi_session(home, cwd, sid)
+            elif agent == "agy":
+                write_agy_session(home, cwd, sid)
+            else:
+                fail(f"unsupported agent {agent}")
+
+
+        def main():
+            agent = sys.argv[1]
+            args = sys.argv[2:]
+            home = os.environ["HOME"]
+            cwd = os.getcwd()
+            log_path = os.environ.get("FAKE_LOG", "")
+
+            if args == ["--version"]:
+                print("1.0.0")
+                return
+
+            resumed_id = ""
+            if agent == "claude":
+                resumed_id = find_flag_value(args, "--resume")
+            elif agent == "codex":
+                resumed_id = find_codex_resume_id(args)
+            elif agent == "agy":
+                resumed_id = find_flag_value(args, "--conversation")
+            elif agent == "pi":
+                resumed_id = find_flag_value(args, "--session")
+
+            if resumed_id:
+                if log_path:
+                    pathlib.Path(log_path).write_text(
+                        json.dumps({"agent": agent, "resumed_id": resumed_id, "args": args}) + "\n",
+                        encoding="utf-8",
+                    )
+                sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
+
+            raw_sessions = os.environ.get("FAKE_SESSIONS", "").strip()
+            specs = []
+            if raw_sessions:
+                for item in raw_sessions.split(","):
+                    sid, _, write_flag = item.partition(":")
+                    specs.append((sid.strip(), write_flag.strip() != "0"))
+
+            if agent == "pi":
+                ext_path = find_flag_value(args, "--extension")
+                if not ext_path or not pathlib.Path(ext_path).is_file():
+                    fail(f"pi missing valid --extension path in args: {args}")
+                for sid, should_write in specs:
+                    if should_write:
+                        write_native_session(agent, home, cwd, sid)
+                if specs:
+                    runner = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pi_ext_runner.mjs")
+                    res = subprocess.run(
+                        ["node", runner, ext_path, *[sid for sid, _ in specs]],
+                        text=True,
+                        capture_output=True,
+                    )
+                    if res.returncode != 0:
+                        fail(f"pi extension runner failed ({res.returncode}): stdout={res.stdout!r} stderr={res.stderr!r}")
+            else:
+                if agent == "claude":
+                    hook_cmd = extract_claude_hook(args)
+                elif agent == "codex":
+                    hook_cmd = extract_codex_hook(args)
+                elif agent == "agy":
+                    hook_cmd = extract_agy_hook(home)
+                else:
+                    fail(f"unsupported agent {agent}")
+
+                for sid, should_write in specs:
+                    if should_write:
+                        write_native_session(agent, home, cwd, sid)
+                    if agent == "agy":
+                        payload = {"conversationId": sid}
+                    else:
+                        payload = {"hook_event_name": "SessionStart", "session_id": sid, "cwd": cwd}
+                    run_shell_hook(hook_cmd, payload)
+
+            if log_path:
+                pathlib.Path(log_path).write_text(
+                    json.dumps({"agent": agent, "sessions": [s for s, _ in specs], "args": args}) + "\n",
+                    encoding="utf-8",
+                )
+
+            ready_file = os.environ.get("FAKE_READY_FILE", "")
+            if ready_file:
+                pathlib.Path(ready_file).write_text("ready\n", encoding="utf-8")
+
+            wait_file = os.environ.get("FAKE_WAIT_FILE", "")
+            if wait_file:
+                deadline = time.time() + 30.0
+                while not pathlib.Path(wait_file).exists():
+                    if time.time() > deadline:
+                        fail(f"timed out waiting for {wait_file}")
+                    time.sleep(0.02)
+
+            sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
+
+
+        if __name__ == "__main__":
+            main()
+        EOF
+
+        for agent in claude codex agy pi; do
+          cat > "$TMP_BIN/$agent" <<EOF
+        #!/bin/sh
+        exec "$PYTHON_BIN" "$TMP_ROOT/shim_helper.py" "$agent" "\$@"
+        EOF
+          chmod +x "$TMP_BIN/$agent"
+        done
+
+        # Snapshot user config directories while excluding native session data subdirectories
+        # that the fake agents intentionally write sessions into.
+        snapshot_config() {
+          (
+            cd "$FAKE_HOME"
+            find .claude .claude.json .codex .pi .gemini .agents .sessionman \
+              \( -path './.claude/projects' -o -path '.claude/projects' \
+                 -o -path './.codex/sessions' -o -path '.codex/sessions' \
+                 -o -path './.pi/agent/sessions' -o -path '.pi/agent/sessions' \
+                 -o -path './.gemini/antigravity-cli' -o -path '.gemini/antigravity-cli' \) -prune \
+              -o -print 2>/dev/null | sort | while read -r p; do
+                if [ -L "$p" ]; then
+                  printf 'LINK %s -> %s\n' "$p" "$(readlink "$p")"
+                elif [ -f "$p" ]; then
+                  shasum -a 256 "$p"
+                else
+                  printf 'DIR  %s\n' "$p"
+                fi
+              done
+          )
+        }
+
+        BEFORE="$TMP_ROOT/before.txt"
+        AFTER="$TMP_ROOT/after.txt"
+        snapshot_config > "$BEFORE"
+
+        run_sm() {
+          (
+            cd "$WORKSPACE"
+            env -i \
+              HOME="$FAKE_HOME" \
+              PATH="$SAFE_PATH" \
+              TMPDIR="$TMP_SUBTMP" \
+              SM_NO_UPDATE_CHECK=1 \
+              "$@"
+          )
+        }
+
+        assert_sm_last_resumes() {
+          target_agent="$1"
+          expected_id="$2"
+          label="$3"
+          case "$target_agent" in
+            agy)    sel_input='\n' ;;
+            claude) sel_input='j\n' ;;
+            codex)  sel_input='jj\n' ;;
+            pi)     sel_input='jjj\n' ;;
+            *) echo "unknown agent $target_agent"; exit 1 ;;
+          esac
+          resume_log="$LOG_DIR/resume-${label}.json"
+          printf "$sel_input" | run_sm FAKE_LOG="$resume_log" "$TMP_BIN/sm" last >/dev/null
+          "$PYTHON_BIN" - "$resume_log" "$target_agent" "$expected_id" "$label" <<'PY'
+        import json, pathlib, sys
+        log_path, want_agent, want_id, label = sys.argv[1:5]
+        p = pathlib.Path(log_path)
+        if not p.is_file():
+            raise SystemExit(f"FAIL [{label}]: resume log {log_path} was not created")
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if data.get("agent") != want_agent or data.get("resumed_id") != want_id:
+            raise SystemExit(
+                f"FAIL [{label}]: got agent={data.get('agent')!r} resumed_id={data.get('resumed_id')!r}, "
+                f"want agent={want_agent!r} resumed_id={want_id!r} (args={data.get('args')!r})"
+            )
+        print(f"PASS [{label}]: sm last resumed {want_agent}/{want_id}")
+        PY
+        }
+
+        # Scenario 1: All 4 agents (claude, codex, agy, pi)
+        echo "=== Scenario 1: All 4 agents (claude, codex, agy, pi) ==="
+        S_CLAUDE="11111111-1111-4111-8111-111111111111"
+        S_CODEX="22222222-2222-4222-8222-222222222222"
+        S_AGY="33333333-3333-4333-8333-333333333333"
+        S_PI="44444444-4444-4444-8444-444444444444"
+
+        run_sm FAKE_SESSIONS="${S_CLAUDE}:1" "$TMP_BIN/sm" claude
+        assert_sm_last_resumes claude "$S_CLAUDE" "agent-claude"
+
+        run_sm FAKE_SESSIONS="${S_CODEX}:1" "$TMP_BIN/sm" codex
+        assert_sm_last_resumes codex "$S_CODEX" "agent-codex"
+
+        run_sm FAKE_SESSIONS="${S_AGY}:1" "$TMP_BIN/sm" agy
+        assert_sm_last_resumes agy "$S_AGY" "agent-agy"
+
+        run_sm FAKE_SESSIONS="${S_PI}:1" "$TMP_BIN/sm" pi
+        assert_sm_last_resumes pi "$S_PI" "agent-pi"
+
+        # Scenario 2: Empty session does not overwrite previous valid sm last
+        echo "=== Scenario 2: Empty session does not overwrite previous valid sm last ==="
+        S_VALID="55555555-5555-4555-8555-555555555555"
+        S_GHOST_CLAUDE="55555555-5555-4555-8555-000000000001"
+        S_GHOST_PI="55555555-5555-4555-8555-000000000002"
+
+        run_sm FAKE_SESSIONS="${S_VALID}:1" "$TMP_BIN/sm" claude
+        run_sm FAKE_SESSIONS="${S_GHOST_CLAUDE}:0" "$TMP_BIN/sm" claude
+        run_sm FAKE_SESSIONS="${S_GHOST_PI}:0" "$TMP_BIN/sm" pi
+        assert_sm_last_resumes claude "$S_VALID" "empty-session-preserves-previous"
+
+        # Scenario 3: Non-zero / interrupted exit (exit 130, simulating Ctrl-C)
+        echo "=== Scenario 3: Non-zero / interrupted exit (exit 130) ==="
+        S_CTRLC="66666666-6666-4666-8666-666666666666"
+        set +e
+        run_sm FAKE_SESSIONS="${S_CTRLC}:1" FAKE_EXIT="130" "$TMP_BIN/sm" claude
+        rc=$?
+        set -e
+        if [ "$rc" -ne 130 ]; then
+          echo "FAIL [exit-130]: expected sm claude exit 130, got $rc"
+          exit 1
+        fi
+        assert_sm_last_resumes claude "$S_CTRLC" "interrupted-exit-130"
+
+        # Scenario 4: In-session switch (/clear / /new / /resume)
+        echo "=== Scenario 4: In-session switch ==="
+        S_FIRST="77777777-7777-4777-8777-111111111111"
+        S_SECOND="77777777-7777-4777-8777-222222222222"
+        run_sm FAKE_SESSIONS="${S_FIRST}:1,${S_SECOND}:1" "$TMP_BIN/sm" claude
+        assert_sm_last_resumes claude "$S_SECOND" "in-session-switch-claude"
+
+        S_PI_FIRST="77777777-7777-4777-8777-333333333333"
+        S_PI_SECOND="77777777-7777-4777-8777-444444444444"
+        run_sm FAKE_SESSIONS="${S_PI_FIRST}:1,${S_PI_SECOND}:1" "$TMP_BIN/sm" pi
+        assert_sm_last_resumes pi "$S_PI_SECOND" "in-session-switch-pi"
+
+        # Scenario 5: Concurrent same-directory multi-instance (two sm agy instances)
+        echo "=== Scenario 5: Concurrent same-directory multi-instance ==="
+        S_CONC_A="88888888-8888-4888-8888-aaaaaaaaaaaa"
+        S_CONC_B="88888888-8888-4888-8888-bbbbbbbbbbbb"
+        READY_A="$SYNC_DIR/ready-a"
+        READY_B="$SYNC_DIR/ready-b"
+        RELEASE_A="$SYNC_DIR/release-a"
+        RELEASE_B="$SYNC_DIR/release-b"
+        AGY_PLUGIN_LINK="$FAKE_HOME/.gemini/config/plugins/sessionman"
+
+        run_sm \
+          FAKE_SESSIONS="${S_CONC_A}:1" \
+          FAKE_READY_FILE="$READY_A" \
+          FAKE_WAIT_FILE="$RELEASE_A" \
+          "$TMP_BIN/sm" agy &
+        PID_A=$!
+
+        # Wait until Instance A is live before launching Instance B.
+        "$PYTHON_BIN" - "$READY_A" <<'PY'
+        import pathlib, sys, time
+        p = pathlib.Path(sys.argv[1])
+        deadline = time.time() + 15.0
+        while not p.exists():
+            if time.time() > deadline:
+                raise SystemExit("FAIL [concurrent]: timed out waiting for Instance A ready")
+            time.sleep(0.02)
+        PY
+
+        run_sm \
+          FAKE_SESSIONS="${S_CONC_B}:1" \
+          FAKE_READY_FILE="$READY_B" \
+          FAKE_WAIT_FILE="$RELEASE_B" \
+          "$TMP_BIN/sm" agy &
+        PID_B=$!
+
+        "$PYTHON_BIN" - "$READY_B" <<'PY'
+        import pathlib, sys, time
+        p = pathlib.Path(sys.argv[1])
+        deadline = time.time() + 15.0
+        while not p.exists():
+            if time.time() > deadline:
+                raise SystemExit("FAIL [concurrent]: timed out waiting for Instance B ready")
+            time.sleep(0.02)
+        PY
+
+        # Release Instance B FIRST while Instance A stays alive.
+        touch "$RELEASE_B"
+        wait "$PID_B"
+
+        # Verify AGY plugin symlink is STILL mounted while Instance A is alive.
+        if [ ! -L "$AGY_PLUGIN_LINK" ] || [ ! -f "$AGY_PLUGIN_LINK/hooks.json" ]; then
+          echo "FAIL [concurrent]: agy plugin symlink disappeared while Instance A was still alive"
+          touch "$RELEASE_A"
+          wait "$PID_A" || true
+          exit 1
+        fi
+        echo "PASS [concurrent-link-alive]: agy plugin link remains mounted while Instance A is active"
+
+        # Sleep briefly so exit timestamps are strictly ordered, then let Instance A exit SECOND.
+        "$PYTHON_BIN" -c 'import time; time.sleep(0.05)'
+        touch "$RELEASE_A"
+        wait "$PID_A"
+
+        # Once all sm agy instances exit, the agy plugin symlink MUST be removed.
+        if [ -e "$AGY_PLUGIN_LINK" ] || [ -L "$AGY_PLUGIN_LINK" ]; then
+          echo "FAIL [concurrent-link-cleanup]: agy plugin symlink still present after all instances exited"
+          exit 1
+        fi
+        echo "PASS [concurrent-link-cleanup]: agy plugin link removed after last instance exited"
+
+        assert_sm_last_resumes agy "$S_CONC_A" "concurrent-last-exited-wins"
+
+        # Scenario 6: Zero post-exit pollution of user config directories
+        echo "=== Scenario 6: Zero post-exit pollution of user config directories ==="
+        if [ -e "$AGY_PLUGIN_LINK" ] || [ -L "$AGY_PLUGIN_LINK" ]; then
+          echo "FAIL [config-pollution]: $AGY_PLUGIN_LINK still exists after sm last"
+          exit 1
+        fi
+        snapshot_config > "$AFTER"
+        if diff -u "$BEFORE" "$AFTER"; then
+          echo "PASS [config-pollution]: zero changes in user config directories and .sessionman"
+        else
+          echo "FAIL [config-pollution]: user config directories or .sessionman were modified!"
+          exit 1
+        fi
+      if_exit_0: pass
+      if_nonzero: fail
+    spec: |
+      As a SessionMan user, after I exit an interactive `claude`, `codex`,
+      `agy`, or `pi` session launched through `sm`, running `sm last` must
+      resume that exact exited session — and once my sessions exit, my own
+      user-level agent configuration directories (`~/.claude`, `~/.claude.json`,
+      `~/.codex`, `~/.pi/agent`, `~/.gemini`, `~/.agents`, and `~/.sessionman`)
+      must remain untouched aside from the native session records written by
+      the agents themselves.
+
+      Specifically, I expect all of the following observable behaviors:
+      1. Starting `sm claude`, `sm codex`, `sm agy`, or `sm pi`, conducting a
+         session, exiting, and running `sm last` resumes that exact session.
+      2. Starting an agent and exiting without producing a saved session must
+         not overwrite the previous valid `sm last` target.
+      3. Interrupting or exiting an active session with a non-zero exit code
+         (such as exit 130 from Ctrl-C) still allows `sm last` to resume that
+         session.
+      4. Switching sessions within one interactive run (such as `/clear`,
+         `/new`, or `/resume`) makes `sm last` resume the last active session
+         from that run.
+      5. Running multiple `sm` sessions concurrently in the same working
+         directory keeps them isolated, keeps `agy` session integration active
+         until the last concurrent session exits, removes it once all exit, and
+         makes `sm last` resume whichever session exited last.
+      6. After all sessions finish, `~/.gemini/config/plugins/sessionman` is
+         gone, `~/.sessionman` is completely unchanged, and no leftover files
+         or modifications remain in user-level agent config directories.
+
+      The preflight exercises all six scenarios end-to-end against a freshly
+      built `sm` binary in an isolated temporary HOME with realistic agent
+      shims and decides by exit code; do not inspect source code.
+      PASS when all six scenarios pass with exit code 0; otherwise FAIL and
+      report the failing scenario.

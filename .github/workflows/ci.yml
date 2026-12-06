@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install Codex for native config discovery smoke
+        run: npm install --global @openai/codex@0.164.0
+      - name: Restore NL Test cache
+        uses: actions/cache@v4
+        with:
+          path: .nl-test/cache.json
+          key: nl-test-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            nl-test-${{ runner.os }}-
+      - name: Verify
+        run: make verify
+      - name: Check generated diff
+        run: git diff --exit-code
+
+  verify-macos:
+    name: Verify macOS
+    runs-on: macos-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install Codex for native config discovery smoke
+        run: npm install --global @openai/codex@0.164.0
+      - name: Restore NL Test cache
+        uses: actions/cache@v4
+        with:
+          path: .nl-test/cache.json
+          key: nl-test-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            nl-test-${{ runner.os }}-
+      - name: Verify
+        run: make verify
+      - name: Check generated diff
+        run: git diff --exit-code
+
+  verify-windows:
+    name: Verify Windows
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Smoke test sm.exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force bin | Out-Null
+          go build -trimpath -o bin/sm.exe ./cmd/sm
+          & .\bin\sm.exe version
+          & .\bin\sm.exe --json agent list
+          & .\bin\sm.exe --yaml agent list
+          & .\bin\sm.exe agent install codex --dry-run
+          & .\bin\sm.exe --yaml auth login codex --dry-run
+          & .\bin\sm.exe agent run codex --model smoke-test --dry-run
+          & .\bin\sm.exe --json status

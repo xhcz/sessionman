@@ -1,0 +1,150 @@
+version: "1"
+
+defaults:
+  agent: pi
+  model: deepseek/deepseek-flash
+  isolation: readonly
+  timeout: 5m
+
+tests:
+  - id: unified-managed-dir-injects-common-tools-and-mcp
+    title: 使用统一托管目录启动 Agent 时，标准里的公共工具与 MCP 应被正确注入
+    box: blackbox
+    origin:
+      date: "2026-11-28"
+      quote: "当使用统一托管目录启动Agent的时候，标准里的公共工具和MCP应该被注入。"
+    context:
+      - README.md
+    preflight:
+      run: |
+        set -eu
+        mkdir -p .nl-test/evidence
+        EVIDENCE=.nl-test/evidence/unified-managed-dir-injects-common-tools-and-mcp.output
+        exec > "$EVIDENCE" 2>&1
+        TMP_ROOT=$(mktemp -d /tmp/sm-unified-inject.XXXXXX)
+        trap 'rm -rf "$TMP_ROOT"' EXIT
+
+        SM_BIN="$TMP_ROOT/sm"
+        go build -o "$SM_BIN" ./cmd/sm
+
+        FAKE_HOME="$TMP_ROOT/home"
+        UNIFIED_C="$TMP_ROOT/C"
+        TMP_S="$TMP_ROOT/S"
+        TMP_BIN="$TMP_ROOT/bin"
+
+        mkdir -p \
+          "$FAKE_HOME/.agents/skills/user-skill" \
+          "$FAKE_HOME/.claude" \
+          "$FAKE_HOME/.codex" \
+          "$FAKE_HOME/.pi/agent" \
+          "$FAKE_HOME/.gemini" \
+          "$UNIFIED_C/skills/common-skill" \
+          "$TMP_S" \
+          "$TMP_BIN"
+
+        echo '{}' > "$FAKE_HOME/.codex/auth.json"
+        printf -- '---\nname: common-skill\ndescription: unified skill\n---\ncommon\n' > "$UNIFIED_C/skills/common-skill/SKILL.md"
+        printf -- '---\nname: user-skill\ndescription: user shared skill\n---\nuser\n' > "$FAKE_HOME/.agents/skills/user-skill/SKILL.md"
+        printf '{"mcpServers":{"demo-mcp":{"command":"echo","args":["hi"]}}}\n' > "$UNIFIED_C/mcp_config.json"
+        printf '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo hook"}]}]}}\n' > "$UNIFIED_C/hooks.json"
+
+        for a in agy claude codex pi; do
+          cat > "$TMP_BIN/$a" <<'EOF'
+        #!/bin/sh
+        echo "ARGV: $*"
+        echo "CLAUDE_CONFIG_DIR=${CLAUDE_CONFIG_DIR:-}"
+        echo "CODEX_HOME=${CODEX_HOME:-}"
+        echo "PI_CODING_AGENT_DIR=${PI_CODING_AGENT_DIR:-}"
+        echo "SM_MCP_CWD=${SM_MCP_CWD:-}"
+
+        inspect_root() {
+          root="$1"
+          [ -n "$root" ] && [ -d "$root" ] || return 0
+          echo "--- skills in $root ---"
+          ls -1 "$root/skills" 2>/dev/null || true
+          for f in "$root/sessionman-mcp.json" "$root/settings.json" "$root/config.toml" "$root/hooks.json" "$root/mcp_config.json"; do
+            if [ -f "$f" ]; then
+              echo "--- file: $f ---"
+              cat "$f"
+              echo ""
+            fi
+          done
+          if [ -f "$root/extensions/sessionman-hooks.ts" ]; then
+            echo "--- file: $root/extensions/sessionman-hooks.ts (present) ---"
+          fi
+        }
+
+        inspect_root "${CLAUDE_CONFIG_DIR:-}"
+        inspect_root "${CODEX_HOME:-}"
+        inspect_root "${PI_CODING_AGENT_DIR:-}"
+
+        for arg in "$@"; do
+          case "$arg" in
+            --gemini_dir=*)
+              gd="${arg#--gemini_dir=}"
+              inspect_root "$gd/config"
+              if [ -f "$gd/config/plugins/sessionman/mcp_config.json" ]; then
+                echo "--- file: $gd/config/plugins/sessionman/mcp_config.json ---"
+                cat "$gd/config/plugins/sessionman/mcp_config.json"
+                echo ""
+              fi
+              if [ -f "$gd/config/plugins/sessionman/hooks.json" ]; then
+                echo "--- file: $gd/config/plugins/sessionman/hooks.json ---"
+                cat "$gd/config/plugins/sessionman/hooks.json"
+                echo ""
+              fi
+              ;;
+          esac
+        done
+        EOF
+          chmod +x "$TMP_BIN/$a"
+        done
+
+        for a in agy claude codex pi; do
+          echo "=== agent: $a ==="
+          env -i \
+            HOME="$FAKE_HOME" \
+            PATH="$TMP_BIN:/usr/bin:/bin" \
+            SM_CONFIG_DIR="$UNIFIED_C" \
+            SM_SESSION_DIR="$TMP_S" \
+            SM_NO_UPDATE_CHECK=1 \
+            "$SM_BIN" agent run "$a" 2>&1
+        done
+        if [ -n "${NLTEST_BOARD_FILE:-}" ] && ! grep -qxF '## Preflight' "$NLTEST_BOARD_FILE"; then
+          {
+            printf '\n## Preflight\n'
+            printf -- '- Evidence: `%s`\n' "$PWD/$EVIDENCE"
+          } >> "$NLTEST_BOARD_FILE"
+        fi
+      if_exit_0: continue
+      if_nonzero: fail
+    spec: |
+      SessionMan users who launch a core Agent (`agy`, `claude`, `codex`, or
+      `pi`) with unified config directory `SM_CONFIG_DIR` (`<C>`) expect that
+      Agent to come up offering them the common skills, hooks, and MCP servers
+      they configured once in `<C>` as documented in `README.md`, together
+      with SessionMan's ExternalSubagent tools. Which tools an Agent offers is
+      decided entirely by what it receives at launch: its arguments,
+      environment, and managed config directory. The preflight captures
+      exactly that with stand-in Agent executables into the evidence file
+      listed under `## Preflight` in board.md. Judge this expectation
+      solely from that captured launch output and `README.md`; **do not
+      inspect `.go` source files**.
+
+      Do not use source contents as judgment evidence. The README remains an explicit judgment input.
+
+      检查要点：
+      1. **公共 Skills 注入**：`C/skills/common-skill` 与 `$HOME/.agents/skills/user-skill` 均必须出现在 4 个核心 Agent（`agy`、`claude`、`codex`、`pi`）的托管 `skills/` 目录中。
+      2. **公共 Hooks 注入**：`C/hooks.json` 中的 `SessionStart` 钩子必须被编译并注入到 4 个核心 Agent 的托管目录中（`agy` 的 `plugins/sessionman/hooks.json`、`claude` 的 `settings.json`、`codex` 的 `hooks.json`、`pi` 的 `extensions/sessionman-hooks.ts`）。
+      3. **统一 MCP（`C/mcp_config.json`）注入**：`demo-mcp` 必须被注入到支持 `mcp_config.json` 的 Agent 中：
+         - `claude`：生成 `sessionman-mcp.json`（含 `demo-mcp`）并通过 `--mcp-config` 传入
+         - `codex`：合并进 `config.toml`（含 `demo-mcp`）
+         - `agy`：合并进 `config/mcp_config.json`（含 `demo-mcp`）
+         - （注：按 `README.md` 文档，`pi` 不支持 `mcp_config.json`，不要求注入 `demo-mcp`）
+      4. **ExternalSubagent 工具注入（即使使用统一托管目录也必须同时注入）**：`agy`、`claude`、`codex` 启动时均必须同时注入 SessionMan 的 ExternalSubagent 工具：
+         - `claude`：通过 `--mcp-config` 注入 `sessionman` MCP（`mcp serve`），并通过 `--allowedTools` 放行 `mcp__sessionman__StartExternalSubagent`、`mcp__sessionman__SendExternalSubagentMessage`、`mcp__sessionman__StopExternalSubagent`、`mcp__sessionman__ListExternalSubagentSessions`
+         - `codex`：通过 `-c mcp_servers.sessionman.command=...` 与 `-c mcp_servers.sessionman.args=["mcp","serve"]` 注入 `sessionman` MCP
+         - `agy`：通过 `plugins/sessionman/mcp_config.json` 注入 `sessionman` MCP（`mcp __agy_serve`）及 `SM_MCP_CWD`
+
+      若以上 4 项全部满足，判 PASS；否则判 FAIL 并列出缺失或不一致的具体 Agent 与证据。
+

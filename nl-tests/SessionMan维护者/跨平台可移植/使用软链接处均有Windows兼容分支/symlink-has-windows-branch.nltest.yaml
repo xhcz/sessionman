@@ -1,0 +1,45 @@
+version: "1"
+
+defaults:
+  agent: pi
+  model: deepseek/deepseek-flash
+  isolation: readonly
+  timeout: 3m
+
+tests:
+  - id: symlink-has-windows-branch
+    title: 使用软链接的产品代码在 Windows 上无需提权即可工作
+    box: whitebox
+    origin:
+      date: "2026-11-30"
+      quote: "使用软连接的地方都要有windows兼容分支"
+    spec: |
+      SessionMan maintainers must be able to ship the same link-based behavior on
+      Windows without asking users for elevated privilege (Administrator,
+      SeCreateSymbolicLinkPrivilege, or Developer Mode).
+
+      In product Go code (non-test files under `internal/` and `cmd/`):
+      1. Every link creation (`os.Symlink` or equivalent) has a Windows branch that
+         needs no elevated privilege, e.g. a directory junction for directories and
+         a hardlink for files. A bare `os.Symlink` reachable on Windows fails this.
+      2. Every decision based on link semantics (checking `os.ModeSymlink`, using
+         `os.Readlink` results, or comparing a link's target with an expected
+         target) also has a Windows branch that recognizes the links the Windows
+         creation branch produces (junctions are reported by Go as
+         `os.ModeIrregular`; file hardlinks are not links by mode and need an
+         identity comparison such as `os.SameFile`).
+      3. The Windows branch is selected by build-tagged files (`//go:build windows`
+         or a `_windows.go` suffix) or an equivalent platform split.
+
+      Excluded: pure existence checks with `os.Lstat` that make no link-semantic
+      decision, pure path normalization with `filepath.EvalSymlinks`, and shell or
+      Node smoke scripts under `test/`.
+
+      Judge only your assigned files: search them for `Symlink`, `Readlink`,
+      `ModeSymlink`, `ModeIrregular` and link-target comparisons; a call into a
+      shared link package counts as satisfied when that package's assigned
+      platform files satisfy 1-3. Compiling is not required (`make
+      check-update-platforms` covers the Windows build).
+
+      Pass only if every creation and link-semantic decision satisfies 1-3; list
+      each violating file and line otherwise.

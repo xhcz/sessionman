@@ -1,0 +1,97 @@
+version: "1"
+
+defaults:
+  agent: pi
+  model: deepseek/deepseek-flash
+  box: blackbox
+  isolation: readonly
+  timeout: 3m
+
+tests:
+  - id: sm-no-user-config-pollution
+    title: Running agents through sm leaves the user's own agent config directories untouched
+    box: blackbox
+    origin:
+      date: "2026-11-28"
+      quote: "运行sm agent 结束后，不会污染用户级配置目录。"
+    preflight:
+      run: |
+        set -eu
+        TMP_ROOT=$(mktemp -d /tmp/someone-sm-isolation.XXXXXX)
+        trap 'rm -rf "$TMP_ROOT"' EXIT
+
+        FAKE_HOME="$TMP_ROOT/home"
+        TMP_S="$TMP_ROOT/session"
+        TMP_C="$TMP_ROOT/config"
+        TMP_BIN="$TMP_ROOT/bin"
+        mkdir -p "$FAKE_HOME/.claude" "$FAKE_HOME/.codex" "$FAKE_HOME/.pi/agent" "$FAKE_HOME/.gemini" "$FAKE_HOME/.agents/skills" "$FAKE_HOME/.sessionman" "$TMP_S" "$TMP_C" "$TMP_BIN"
+
+        printf '{"sentinel":"claude"}\n' > "$FAKE_HOME/.claude/settings.json"
+        printf '{"sentinel":"claude-json"}\n' > "$FAKE_HOME/.claude.json"
+        printf 'sentinel = "codex"\n' > "$FAKE_HOME/.codex/config.toml"
+        printf '{"sentinel":"codex-auth"}\n' > "$FAKE_HOME/.codex/auth.json"
+        printf '{"sentinel":"pi"}\n' > "$FAKE_HOME/.pi/agent/settings.json"
+        printf '{"sentinel":"agy"}\n' > "$FAKE_HOME/.gemini/settings.json"
+        printf '# sentinel skill\n' > "$FAKE_HOME/.agents/skills/sentinel.md"
+        printf 'sentinel: true\n' > "$FAKE_HOME/.sessionman/config.yaml"
+
+        for a in agy claude codex pi; do
+          cat > "$TMP_BIN/$a" <<'EOF'
+        #!/bin/sh
+        exit 0
+        EOF
+          chmod +x "$TMP_BIN/$a"
+        done
+
+        snapshot() {
+          (cd "$FAKE_HOME" && find .claude .claude.json .codex .pi .gemini .agents .sessionman .config -maxdepth 4 2>/dev/null | sort | while read -r p; do
+            if [ -f "$p" ]; then
+              shasum -a 256 "$p"
+            elif [ -L "$p" ]; then
+              printf 'LINK %s -> %s\n' "$p" "$(readlink "$p")"
+            else
+              printf 'DIR  %s\n' "$p"
+            fi
+          done)
+        }
+
+        BEFORE="$TMP_ROOT/before.txt"
+        AFTER="$TMP_ROOT/after.txt"
+        snapshot > "$BEFORE"
+
+        for a in agy claude codex pi; do
+          echo "=== running sm agent ($a) with SM_SESSION_DIR & SM_CONFIG_DIR ==="
+          env -i HOME="$FAKE_HOME" PATH="$TMP_BIN:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" \
+            SM_SESSION_DIR="$TMP_S" SM_CONFIG_DIR="$TMP_C" SM_NO_UPDATE_CHECK=1 \
+            sm --json agent run "$a" --dry-run >/dev/null
+          env -i HOME="$FAKE_HOME" PATH="$TMP_BIN:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" \
+            SM_SESSION_DIR="$TMP_S" SM_CONFIG_DIR="$TMP_C" SM_NO_UPDATE_CHECK=1 \
+            sm agent run "$a" -- --version
+          env -i HOME="$FAKE_HOME" PATH="$TMP_BIN:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" \
+            SM_SESSION_DIR="$TMP_S" SM_CONFIG_DIR="$TMP_C" SM_NO_UPDATE_CHECK=1 \
+            sm agent exec "$a" --model test-model </dev/null
+        done
+
+        snapshot > "$AFTER"
+        echo "=== FAKE_HOME diff (expect empty) ==="
+        if diff -u "$BEFORE" "$AFTER"; then
+          echo "CLEAN: zero changes in FAKE_HOME"
+        else
+          echo "DIRTY: FAKE_HOME was modified!"
+          exit 1
+        fi
+      if_exit_0: pass
+      if_nonzero: fail
+    spec: |
+      As a SessionMan user, I keep my own agent configuration and credentials
+      in `~/.claude`, `~/.claude.json`, `~/.codex`, `~/.pi/agent`, `~/.gemini`,
+      `~/.agents`, `~/.sessionman` and `~/.config`. When I run `sm agent run`
+      or `sm agent exec` for `agy`, `claude`, `codex` or `pi` with
+      `SM_SESSION_DIR` and `SM_CONFIG_DIR` pointing elsewhere, those
+      directories must look exactly as before the run: nothing added,
+      changed or removed.
+
+      The preflight performs this black-box check against a fake HOME with
+      sentinel files and decides by exit code; do not read source code.
+      PASS when the before/after snapshot diff of those directories is empty;
+      otherwise FAIL and list the differing entries.

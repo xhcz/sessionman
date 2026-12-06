@@ -1,0 +1,23 @@
+{
+  "reason": "s2 requires mutability=delta and forbids image and toolResult",
+  "session": {
+    "protocolVersion": "2.0",
+    "id": "sess-s2",
+    "provider": "claude",
+    "messages": [
+      {
+        "id": "e1",
+        "source": "s2",
+        "mutability": "constant",
+        "slot": "bad",
+        "content": [{ "type": "text", "text": "s2 cannot be constant" }]
+      },
+      {
+        "id": "e2",
+        "source": "s2",
+        "mutability": "delta",
+        "content": [{ "type": "image", "source": { "type": "url", "url": "x" } }]
+      }
+    ]
+  }
+}

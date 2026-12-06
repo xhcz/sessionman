@@ -1,0 +1,24 @@
+version: "1"
+
+defaults:
+  agent: pi
+  model: deepseek/deepseek-flash
+  isolation: readonly
+  timeout: 3m
+
+tests:
+  - id: sdk-namespace-aligns-cli
+    title: SDK 导出包结构与命名必须与 sm CLI 子命令组织保持一致
+    box: whitebox
+    spec: |
+      SessionMan Go SDK users must be able to rely on the public Go SDK (`sdk/` and
+      `sdk/session/`) following the actual CLI command namespace and semantic
+      boundaries in `internal/app/app.go`:
+      1. `internal/app/app.go` separates `agent` (single-turn `exec`) from `session`
+         (`list`, `show`, `resume`, `export`, `import`, `continue`).
+      2. Root `sdk` only exposes single-turn execution (`RunTurn`, analogous to `sm agent exec`)
+         and shared request/result/disposition types, without top-level persistent session
+         constructors.
+      3. Persistent session lifecycle controls live under `sdk/session` (matching the
+         `sm session` namespace) and document native headless lifecycle controls (`Steer`,
+         `Cancel`, `Close`) accurately without claiming non-existent CLI subcommands.

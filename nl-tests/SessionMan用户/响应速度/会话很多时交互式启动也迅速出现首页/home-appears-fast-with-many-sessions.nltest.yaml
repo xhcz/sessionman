@@ -1,0 +1,32 @@
+version: "1"
+
+tests:
+  - id: home-appears-fast-with-many-sessions
+    title: 会话很多时运行裸 sm 也迅速出现首页
+    box: blackbox
+    isolation: readonly
+    timeout: 5m
+    origin:
+      date: "2026-11-29"
+      quote: "另外再加一项NLTESt是用户体验响应速度的。然后具体的测试是，在一次，比如说sm交互式的启动中，不要用N加一的方式读文件。更不要重复读文件。"
+    preflight:
+      run: |
+        set -eu
+        bin=$(mktemp -d)
+        trap 'rm -rf "$bin"' EXIT
+        go build -trimpath -o "$bin/sm" ./cmd/sm
+        python3 test/startup/startup-io.py --sm "$bin/sm" --runs 3 --check wait
+      if_exit_0: pass
+      if_nonzero: fail
+    spec: |
+      用户运行裸 `sm` 后要等首页会话列表出现才能操作。用户直接感知的结果是：即使会话历史很多，首页也迅速出现，不让人等。
+
+      观测方式（行为观测，不读源码）：在临时目录的隔离 HOME 中生成较多会话（Claude/Codex/Pi 各 120 个、分布在 120 个日期目录与两个工作区，
+      超过首页每组 10 条上限；最新的 Codex 会话分 30 页续接），在 PTY 中启动裸 `sm`，首页列表出现后按 `q` 退出。
+      通过 `DYLD_INSERT_LIBRARIES` 注入 `test/startup/io-trace.c` 记录 open/read/pread 系统调用（无需 sudo），
+      报告等到首页出现的耗时，以及等待期间每个会话目录的打开次数、每个会话文件的打开次数和被读了不止一遍的字节数。
+
+      判定：首页列表在 250 ms 内出现（多次启动的中位数）则 PASS，否则 FAIL。
+      读取次数随报告给出，用于解释等待变长的原因（例如为每个会话重新遍历目录、重复读同一个会话文件）。
+      范围：从运行 `sm` 到首页列表出现并退出；选中会话之后读取正文属于用户的下一个操作，不在本测试内。
+      依赖 macOS（dyld 插桩与 clang）。
