@@ -7,8 +7,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"sessionman/internal/clibin"
-	"sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/clibin"
+	"github.com/xhcz/sessionman/internal/runtime"
 )
 
 //go:embed pi_sdk_login.mjs

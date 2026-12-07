@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"sessionman/internal/inventory"
-	"sessionman/internal/mcp"
+	"github.com/xhcz/sessionman/internal/inventory"
+	"github.com/xhcz/sessionman/internal/mcp"
 )
 
 func (a App) mcp(ctx context.Context, args []string) error {

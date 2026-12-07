@@ -12,9 +12,9 @@ import (
 	"time"
 	"unicode"
 
-	"sessionman/internal/presets"
-	"sessionman/internal/sessions"
 	"github.com/mattn/go-runewidth"
+	"github.com/xhcz/sessionman/internal/presets"
+	"github.com/xhcz/sessionman/internal/sessions"
 	"golang.org/x/term"
 )
 

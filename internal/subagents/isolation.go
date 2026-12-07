@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/runtime"
 )
 
 const IsolationWorktree = "worktree"

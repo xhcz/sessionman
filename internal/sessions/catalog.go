@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"sort"
 
-	"sessionman/internal/nativedirs"
+	"github.com/xhcz/sessionman/internal/nativedirs"
 )
 
 // CatalogError reports unreadable native entries alongside the usable catalog.

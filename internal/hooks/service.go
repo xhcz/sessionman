@@ -3,7 +3,7 @@ package hooks
 import (
 	"os"
 
-	"sessionman/internal/hookmount"
+	"github.com/xhcz/sessionman/internal/hookmount"
 )
 
 // Service reads unified hooks from the User Config dir only; without it

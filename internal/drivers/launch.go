@@ -1,8 +1,8 @@
 package drivers
 
 import (
-	"sessionman/internal/agentparams"
-	"sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/agentparams"
+	"github.com/xhcz/sessionman/internal/runtime"
 )
 
 type NativeLaunch struct {

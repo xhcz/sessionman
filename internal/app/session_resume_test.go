@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"sessionman/internal/drivers"
-	"sessionman/internal/runtime"
-	"sessionman/internal/sessions"
+	"github.com/xhcz/sessionman/internal/drivers"
+	"github.com/xhcz/sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/sessions"
 )
 
 type fakeResumeRunner struct {

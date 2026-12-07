@@ -21,14 +21,14 @@ import (
 	"sync"
 	"time"
 
-	transcript "sessionman/protocol/transcript"
-	"sessionman/internal/agentparams"
-	"sessionman/internal/codexrpc"
-	"sessionman/internal/headless"
-	"sessionman/internal/hooks"
-	"sessionman/internal/nativedirs"
-	"sessionman/internal/runtime"
-	"sessionman/internal/sessions"
+	"github.com/xhcz/sessionman/internal/agentparams"
+	"github.com/xhcz/sessionman/internal/codexrpc"
+	"github.com/xhcz/sessionman/internal/headless"
+	"github.com/xhcz/sessionman/internal/hooks"
+	"github.com/xhcz/sessionman/internal/nativedirs"
+	"github.com/xhcz/sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/sessions"
+	transcript "github.com/xhcz/sessionman/protocol/transcript"
 )
 
 const (

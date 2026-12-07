@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"sessionman/internal/inventory"
-	"sessionman/internal/skills"
+	"github.com/xhcz/sessionman/internal/inventory"
+	"github.com/xhcz/sessionman/internal/skills"
 )
 
 func (a App) skill(ctx context.Context, args []string) error {

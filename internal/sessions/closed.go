@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"sessionman/internal/nativedirs"
+	"github.com/xhcz/sessionman/internal/nativedirs"
 )
 
 type ClosedSession struct {

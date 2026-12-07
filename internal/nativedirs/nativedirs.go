@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"sessionman/internal/fslink"
+	"github.com/xhcz/sessionman/internal/fslink"
 )
 
 // Dirs holds SM's optional, orthogonal directory parameters.

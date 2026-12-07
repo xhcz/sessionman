@@ -5,8 +5,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"sessionman/internal/clibin"
-	"sessionman/internal/fslink"
+	"github.com/xhcz/sessionman/internal/clibin"
+	"github.com/xhcz/sessionman/internal/fslink"
 )
 
 // activate points the agent's managed active directory at a committed version.

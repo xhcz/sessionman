@@ -5,7 +5,7 @@ import (
 	"os"
 	"time"
 
-	"sessionman/internal/offload"
+	"github.com/xhcz/sessionman/internal/offload"
 )
 
 const defaultOffloadRetention = offload.HistoryRetention

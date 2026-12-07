@@ -6,8 +6,8 @@ import (
 	"os"
 	"slices"
 
-	"sessionman/internal/agentparams"
-	"sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/agentparams"
+	"github.com/xhcz/sessionman/internal/runtime"
 )
 
 // Catalog gives every agent's model list the same guarantees so consumers

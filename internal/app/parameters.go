@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/runtime"
 )
 
 // Parsing is shared so every entry point supplies the same logical parameters.

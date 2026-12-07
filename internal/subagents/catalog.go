@@ -8,8 +8,8 @@ import (
 	"reflect"
 	"strings"
 
-	"sessionman/internal/clibin"
-	"sessionman/internal/presets"
+	"github.com/xhcz/sessionman/internal/clibin"
+	"github.com/xhcz/sessionman/internal/presets"
 )
 
 func StrictDecode(data []byte, value any) error {

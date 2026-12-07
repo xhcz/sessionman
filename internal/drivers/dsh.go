@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/runtime"
 	"gopkg.in/yaml.v3"
 )
 

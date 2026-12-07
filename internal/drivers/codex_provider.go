@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"sessionman/internal/agentparams"
-	"sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/agentparams"
+	"github.com/xhcz/sessionman/internal/runtime"
 )
 
 // CodexProvider delegates project and user config layering to Codex itself.

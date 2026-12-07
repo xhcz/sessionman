@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"sessionman/internal/nativedirs"
+	"github.com/xhcz/sessionman/internal/nativedirs"
 )
 
 type Evidence struct {

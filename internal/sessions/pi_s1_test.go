@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	transcript "sessionman/protocol/transcript"
+	transcript "github.com/xhcz/sessionman/protocol/transcript"
 )
 
 func TestPiS1DeltaStaysPositionalAndRoundTrips(t *testing.T) {

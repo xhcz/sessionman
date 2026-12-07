@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"sessionman/internal/headless"
+	"github.com/xhcz/sessionman/internal/headless"
 )
 
 func TestObserveFiresOnUsageBeforeSettled(t *testing.T) {

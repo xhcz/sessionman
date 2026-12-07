@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"time"
 
-	"sessionman/internal/subagents"
+	"github.com/xhcz/sessionman/internal/subagents"
 )
 
 // wait blocks until the ExternalSubagent's next event after --after exists, prints it and exits.

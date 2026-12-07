@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"sessionman/internal/runtime"
-	"sessionman/internal/sessions"
+	"github.com/xhcz/sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/sessions"
 )
 
 func (a App) convertToAgy(detail sessions.Session) error {

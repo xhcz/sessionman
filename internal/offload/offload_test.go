@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"sessionman/internal/nativedirs"
-	"sessionman/internal/sessions"
+	"github.com/xhcz/sessionman/internal/nativedirs"
+	"github.com/xhcz/sessionman/internal/sessions"
 )
 
 func isolateEnv(t *testing.T, home string) {

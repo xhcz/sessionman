@@ -16,14 +16,14 @@ import (
 	"testing"
 	"time"
 
-	"sessionman/internal/drivers"
-	"sessionman/internal/fslink"
-	"sessionman/internal/hooks"
-	"sessionman/internal/nativedirs"
-	"sessionman/internal/presets"
-	"sessionman/internal/runtime"
-	"sessionman/internal/sessions"
-	"sessionman/internal/subagents"
+	"github.com/xhcz/sessionman/internal/drivers"
+	"github.com/xhcz/sessionman/internal/fslink"
+	"github.com/xhcz/sessionman/internal/hooks"
+	"github.com/xhcz/sessionman/internal/nativedirs"
+	"github.com/xhcz/sessionman/internal/presets"
+	"github.com/xhcz/sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/sessions"
+	"github.com/xhcz/sessionman/internal/subagents"
 )
 
 func isolateLastClosedEnv(t *testing.T, home string) {

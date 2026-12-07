@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"sessionman/internal/sessions"
+	"github.com/xhcz/sessionman/internal/sessions"
 )
 
 const (

@@ -8,8 +8,8 @@ import (
 	"slices"
 	"testing"
 
-	"sessionman/internal/agentparams"
-	"sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/agentparams"
+	"github.com/xhcz/sessionman/internal/runtime"
 )
 
 func TestNormalizeModelsGuarantees(t *testing.T) {

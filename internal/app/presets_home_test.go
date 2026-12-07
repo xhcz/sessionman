@@ -10,11 +10,11 @@ import (
 	"strings"
 	"testing"
 
-	"sessionman/internal/drivers"
-	"sessionman/internal/hooks"
-	"sessionman/internal/presets"
-	"sessionman/internal/runtime"
-	"sessionman/internal/sessions"
+	"github.com/xhcz/sessionman/internal/drivers"
+	"github.com/xhcz/sessionman/internal/hooks"
+	"github.com/xhcz/sessionman/internal/presets"
+	"github.com/xhcz/sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/sessions"
 )
 
 func newPresetTestApp(t *testing.T, home, input string) (App, *bytes.Buffer, *bytes.Buffer) {

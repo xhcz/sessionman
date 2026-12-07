@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"sessionman/internal/presets"
+	"github.com/xhcz/sessionman/internal/presets"
 )
 
 // AgentMeta is the durable identity of one ExternalSubagent, written by the thin shell at Start

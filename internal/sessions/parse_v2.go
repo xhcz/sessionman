@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	transcript "sessionman/protocol/transcript"
+	transcript "github.com/xhcz/sessionman/protocol/transcript"
 )
 
 // ParseNativeProtocolFile reads one native session file directly into Protocol 2.0

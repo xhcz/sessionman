@@ -1,4 +1,4 @@
-module sessionman
+module github.com/xhcz/sessionman
 
 go 1.26.0
 

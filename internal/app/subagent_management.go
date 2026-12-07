@@ -8,13 +8,13 @@ import (
 	"strings"
 	"sync"
 
-	"sessionman/internal/agentparams"
-	"sessionman/internal/fslink"
-	"sessionman/internal/hookmount"
-	"sessionman/internal/nativedirs"
-	"sessionman/internal/presets"
-	"sessionman/internal/runtime"
-	"sessionman/internal/subagents"
+	"github.com/xhcz/sessionman/internal/agentparams"
+	"github.com/xhcz/sessionman/internal/fslink"
+	"github.com/xhcz/sessionman/internal/hookmount"
+	"github.com/xhcz/sessionman/internal/nativedirs"
+	"github.com/xhcz/sessionman/internal/presets"
+	"github.com/xhcz/sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/subagents"
 )
 
 func (a App) preset(ctx context.Context, args []string) error {

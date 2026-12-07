@@ -6,8 +6,8 @@ import (
 	"io"
 	"strings"
 
-	"sessionman/internal/drivers"
-	"sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/drivers"
+	"github.com/xhcz/sessionman/internal/runtime"
 )
 
 type overviewStatus string

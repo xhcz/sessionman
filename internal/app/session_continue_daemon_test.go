@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	transcript "sessionman/protocol/transcript"
-	"sessionman/internal/runtime"
-	"sessionman/internal/sessions"
+	"github.com/xhcz/sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/sessions"
+	transcript "github.com/xhcz/sessionman/protocol/transcript"
 )
 
 func TestParseContinueKeepAliveDefaultOffAndOverrides(t *testing.T) {

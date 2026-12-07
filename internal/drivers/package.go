@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/runtime"
 )
 
 type NPMPackage struct {

@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	transcript "sessionman/protocol/transcript"
-	"sessionman/internal/nativedirs"
-	"sessionman/internal/sessions"
+	"github.com/xhcz/sessionman/internal/nativedirs"
+	"github.com/xhcz/sessionman/internal/sessions"
+	transcript "github.com/xhcz/sessionman/protocol/transcript"
 )
 
 // Native stdout wakes the store reader; the timer covers stores flushed after

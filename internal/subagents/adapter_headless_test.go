@@ -4,9 +4,9 @@ import (
 	"slices"
 	"testing"
 
-	"sessionman/internal/agentparams"
-	"sessionman/internal/hooks"
-	"sessionman/internal/presets"
+	"github.com/xhcz/sessionman/internal/agentparams"
+	"github.com/xhcz/sessionman/internal/hooks"
+	"github.com/xhcz/sessionman/internal/presets"
 )
 
 func TestLaunchPlanUnsetsSessionReportForAllAgents(t *testing.T) {

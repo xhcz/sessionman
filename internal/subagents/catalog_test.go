@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"sessionman/internal/presets"
+	"github.com/xhcz/sessionman/internal/presets"
 )
 
 func TestPresetCatalogIncludesOptimalContextTokens(t *testing.T) {

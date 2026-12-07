@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"sessionman/internal/inventory"
-	"sessionman/internal/nativedirs"
+	"github.com/xhcz/sessionman/internal/inventory"
+	"github.com/xhcz/sessionman/internal/nativedirs"
 )
 
 type skillRoot struct {

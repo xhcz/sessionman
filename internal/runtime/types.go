@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"io"
 
-	"sessionman/internal/agentparams"
+	"github.com/xhcz/sessionman/internal/agentparams"
 )
 
 type Capability string

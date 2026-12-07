@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"sessionman/internal/agentparams"
-	"sessionman/internal/nativedirs"
-	"sessionman/internal/offload"
-	"sessionman/internal/presets"
-	"sessionman/internal/runtime"
-	"sessionman/internal/sessions"
+	"github.com/xhcz/sessionman/internal/agentparams"
+	"github.com/xhcz/sessionman/internal/nativedirs"
+	"github.com/xhcz/sessionman/internal/offload"
+	"github.com/xhcz/sessionman/internal/presets"
+	"github.com/xhcz/sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/sessions"
 )
 
 // fakeTurnScript controls what a fake headless agent emits for a single turn.

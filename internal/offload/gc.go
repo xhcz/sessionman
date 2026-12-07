@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"sessionman/internal/nativedirs"
-	"sessionman/internal/sessions"
+	"github.com/xhcz/sessionman/internal/nativedirs"
+	"github.com/xhcz/sessionman/internal/sessions"
 )
 
 const gcScanChunkSize = 64 * 1024

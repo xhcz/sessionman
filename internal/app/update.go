@@ -8,7 +8,7 @@ import (
 	"os"
 	"strings"
 
-	"sessionman/internal/update"
+	"github.com/xhcz/sessionman/internal/update"
 	"golang.org/x/term"
 )
 

@@ -5,7 +5,7 @@ import (
 	"context"
 	"fmt"
 
-	"sessionman/internal/sessions"
+	"github.com/xhcz/sessionman/internal/sessions"
 )
 
 func (a App) lastSession(ctx context.Context, args []string) error {
