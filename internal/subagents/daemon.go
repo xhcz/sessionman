@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/xhcz/sessionman/internal/agentparams"
@@ -31,11 +30,12 @@ type nativeProc struct {
 // Daemon owns one ExternalSubagent: it holds the live native session, serializes rounds,
 // delivers steered and queued messages, and appends the agent's event stream.
 type Daemon struct {
-	Home   string
-	Dir    string
-	Runner runtime.Runner
-	Log    io.Writer
-	Linger time.Duration
+	Home      string
+	Dir       string
+	Runner    runtime.Runner
+	Log       io.Writer
+	Linger    time.Duration
+	ownerPoll time.Duration
 
 	mu                  sync.Mutex
 	meta                AgentMeta
@@ -120,6 +120,7 @@ func RunDaemon(d *Daemon) error {
 		}
 	}
 	if current, err := os.Stat(pidPath); err == nil && os.SameFile(pidInfo, current) {
+		_ = pidFile.Close()
 		os.Remove(pidPath)
 	}
 	return nil
@@ -133,27 +134,21 @@ func (d *Daemon) debugf(format string, args ...any) {
 	}
 }
 
-func pidAlive(pid int) bool {
-	process, err := os.FindProcess(pid)
-	if err != nil {
-		return false
-	}
-	err = process.Signal(syscall.Signal(0))
-	process.Release()
-	return err == nil
-}
-
 // watchOwner is the orphan backstop: when the owning MCP server dies without cleanup, the
 // daemon kills its native process and exits.
 func (d *Daemon) watchOwner() {
-	ticker := time.NewTicker(5 * time.Second)
+	interval := d.ownerPoll
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-d.quit:
 			return
 		case <-ticker.C:
-			if pidAlive(d.meta.OwnerPID) {
+			if runtime.PidAlive(d.meta.OwnerPID) {
 				continue
 			}
 			d.debugf("owner pid %d gone; exiting", d.meta.OwnerPID)

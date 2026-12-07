@@ -5,8 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
 	"time"
+
+	"github.com/xhcz/sessionman/internal/runtime"
 )
 
 type Connection struct {
@@ -46,13 +47,7 @@ func Connections(home string) []Connection {
 		if json.Unmarshal(data, &c) != nil {
 			continue
 		}
-		process, err := os.FindProcess(c.PID)
-		if err != nil {
-			continue
-		}
-		err = process.Signal(syscall.Signal(0))
-		process.Release()
-		if err == nil {
+		if runtime.PidAlive(c.PID) {
 			result = append(result, c)
 		}
 	}

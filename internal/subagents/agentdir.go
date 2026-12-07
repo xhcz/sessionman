@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/xhcz/sessionman/internal/presets"
+	"github.com/xhcz/sessionman/internal/runtime"
 )
 
 // AgentMeta is the durable identity of one ExternalSubagent, written by the thin shell at Start
@@ -98,7 +99,7 @@ func daemonAlive(dir string) bool {
 	if err != nil || pid <= 0 {
 		return false
 	}
-	return pidAlive(pid)
+	return runtime.PidAlive(pid)
 }
 
 func metaPath(dir string) string { return filepath.Join(dir, "meta.json") }
