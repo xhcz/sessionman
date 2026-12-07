@@ -12,10 +12,10 @@ import (
 	goruntime "runtime"
 	"strings"
 
-	"sessionman/internal/fslink"
-	"sessionman/internal/inventory"
-	"sessionman/internal/nativedirs"
-	"sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/fslink"
+	"github.com/xhcz/sessionman/internal/inventory"
+	"github.com/xhcz/sessionman/internal/nativedirs"
+	"github.com/xhcz/sessionman/internal/runtime"
 	"gopkg.in/yaml.v3"
 )
 

@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"sessionman/internal/headless"
-	"sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/headless"
+	"github.com/xhcz/sessionman/internal/runtime"
 )
 
 const (

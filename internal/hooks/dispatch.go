@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"sessionman/internal/hookmount"
-	agentruntime "sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/hookmount"
+	agentruntime "github.com/xhcz/sessionman/internal/runtime"
 )
 
 type Handler = hookmount.Handler

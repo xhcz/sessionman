@@ -3,12 +3,12 @@ package sessions
 import (
 	"errors"
 	"fmt"
-	"sessionman/internal/clibin"
+	"github.com/xhcz/sessionman/internal/clibin"
 	"os"
 	"strings"
 
-	transcript "sessionman/protocol/transcript"
-	"sessionman/internal/nativedirs"
+	"github.com/xhcz/sessionman/internal/nativedirs"
+	transcript "github.com/xhcz/sessionman/protocol/transcript"
 )
 
 type Agent struct {

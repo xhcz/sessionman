@@ -17,9 +17,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"sessionman/internal/hooks"
-	"sessionman/internal/runtime"
-	"sessionman/internal/subagents"
+	"github.com/xhcz/sessionman/internal/hooks"
+	"github.com/xhcz/sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/subagents"
 )
 
 const (

@@ -6,9 +6,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"sessionman/internal/app"
-	"sessionman/internal/nativedirs"
-	"sessionman/internal/update"
+	"github.com/xhcz/sessionman/internal/app"
+	"github.com/xhcz/sessionman/internal/nativedirs"
+	"github.com/xhcz/sessionman/internal/update"
 )
 
 func main() {

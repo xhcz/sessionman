@@ -7,9 +7,9 @@ import (
 	"slices"
 	"strings"
 
-	"sessionman/internal/agentparams"
-	"sessionman/internal/nativedirs"
-	"sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/agentparams"
+	"github.com/xhcz/sessionman/internal/nativedirs"
+	"github.com/xhcz/sessionman/internal/runtime"
 )
 
 type LoggedInProviderSource interface {

@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"sessionman/internal/offload"
-	"sessionman/internal/sessions"
+	"github.com/xhcz/sessionman/internal/offload"
+	"github.com/xhcz/sessionman/internal/sessions"
 )
 
 type turnDisposition = offload.Disposition

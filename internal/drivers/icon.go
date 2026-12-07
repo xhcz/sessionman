@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/runtime"
 )
 
 // agentColors are xterm-256 indexes so the TUI can render them as ANSI colours.

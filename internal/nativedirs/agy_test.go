@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"sessionman/internal/hookmount"
+	"github.com/xhcz/sessionman/internal/hookmount"
 )
 
 type agyHookHandler struct {

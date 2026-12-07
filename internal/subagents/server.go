@@ -16,10 +16,10 @@ import (
 	"sync"
 	"time"
 
-	"sessionman/internal/agentparams"
-	"sessionman/internal/presets"
-	"sessionman/internal/runtime"
-	"sessionman/internal/sessions"
+	"github.com/xhcz/sessionman/internal/agentparams"
+	"github.com/xhcz/sessionman/internal/presets"
+	"github.com/xhcz/sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/sessions"
 )
 
 const MaxDelegationDepth = 2

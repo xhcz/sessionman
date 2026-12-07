@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"sessionman/internal/agentparams"
-	"sessionman/internal/execution"
-	"sessionman/internal/headless"
-	"sessionman/internal/hooks"
-	"sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/agentparams"
+	"github.com/xhcz/sessionman/internal/execution"
+	"github.com/xhcz/sessionman/internal/headless"
+	"github.com/xhcz/sessionman/internal/hooks"
+	"github.com/xhcz/sessionman/internal/runtime"
 )
 
 // ModeNormal and ModeYolo match SessionMan's `--mode` values.

@@ -15,7 +15,7 @@ import (
 	"strconv"
 	"strings"
 
-	"sessionman/internal/agentparams"
+	"github.com/xhcz/sessionman/internal/agentparams"
 	"gopkg.in/yaml.v3"
 )
 

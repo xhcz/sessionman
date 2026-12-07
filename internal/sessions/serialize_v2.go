@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	transcript "sessionman/protocol/transcript"
+	transcript "github.com/xhcz/sessionman/protocol/transcript"
 )
 
 // PreparePiProtocolTranscript lifts non-delta s1 / non-delta user / world.current

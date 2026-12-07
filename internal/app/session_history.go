@@ -1,8 +1,8 @@
 package app
 
 import (
-	"sessionman/internal/offload"
-	"sessionman/internal/sessions"
+	"github.com/xhcz/sessionman/internal/offload"
+	"github.com/xhcz/sessionman/internal/sessions"
 )
 
 const (

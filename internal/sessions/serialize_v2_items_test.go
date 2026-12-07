@@ -3,7 +3,7 @@ package sessions
 import (
 	"testing"
 
-	transcript "sessionman/protocol/transcript"
+	transcript "github.com/xhcz/sessionman/protocol/transcript"
 )
 
 func TestSerializeCodexProtocolItemsMatchesRolloutPayloads(t *testing.T) {

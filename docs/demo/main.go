@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"sessionman/internal/app"
-	"sessionman/internal/runtime"
-	"sessionman/internal/sessions"
+	"github.com/xhcz/sessionman/internal/app"
+	"github.com/xhcz/sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/sessions"
 )
 
 func main() {

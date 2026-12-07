@@ -11,12 +11,12 @@ import (
 	"sync"
 	"time"
 
-	"sessionman/internal/agentparams"
-	"sessionman/internal/execution"
-	"sessionman/internal/headless"
-	"sessionman/internal/hooks"
-	"sessionman/internal/nativedirs"
-	"sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/agentparams"
+	"github.com/xhcz/sessionman/internal/execution"
+	"github.com/xhcz/sessionman/internal/headless"
+	"github.com/xhcz/sessionman/internal/hooks"
+	"github.com/xhcz/sessionman/internal/nativedirs"
+	"github.com/xhcz/sessionman/internal/runtime"
 )
 
 // steerPrefix frames mid-turn text so the model attributes it to its coordinator instead of

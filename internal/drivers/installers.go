@@ -6,7 +6,7 @@ import (
 	goruntime "runtime"
 	"strings"
 
-	"sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/runtime"
 )
 
 var (

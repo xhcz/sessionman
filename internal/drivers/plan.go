@@ -3,9 +3,9 @@ package drivers
 import (
 	"fmt"
 
-	"sessionman/internal/agentparams"
-	"sessionman/internal/nativedirs"
-	"sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/agentparams"
+	"github.com/xhcz/sessionman/internal/nativedirs"
+	"github.com/xhcz/sessionman/internal/runtime"
 )
 
 func Plan(agent string, transport agentparams.Transport, request agentparams.Request) (runtime.CommandPlan, error) {

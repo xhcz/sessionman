@@ -10,7 +10,7 @@ import (
 	"os"
 	"strings"
 
-	"sessionman/internal/hooks"
+	"github.com/xhcz/sessionman/internal/hooks"
 )
 
 func (a App) hook(ctx context.Context, args []string) error {

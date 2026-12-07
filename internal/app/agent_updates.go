@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sessionman/internal/agentupdate"
-	"sessionman/internal/clibin"
-	"sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/agentupdate"
+	"github.com/xhcz/sessionman/internal/clibin"
+	"github.com/xhcz/sessionman/internal/runtime"
 )
 
 func (a App) agentUpdates(ctx context.Context, args []string, update bool) error {

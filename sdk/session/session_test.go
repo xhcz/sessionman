@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"sessionman/sdk"
+	"github.com/xhcz/sessionman/sdk"
 )
 
 func TestSessionOpenTurnAndSteer(t *testing.T) {

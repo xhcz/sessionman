@@ -5,7 +5,7 @@
 .PHONY: check-update-platforms e2e
 
 # Schema validation reuses the protocol module's ajv; empty when the module dir is unresolvable, and the smoke reports it skipped.
-SESSIONMAN_PROTOCOL_DIR ?= $(shell go list -m -f '{{.Dir}}' sessionman/protocol/transcript 2>/dev/null)
+SESSIONMAN_PROTOCOL_DIR ?= $(shell go list -m -f '{{.Dir}}' github.com/xhcz/sessionman/protocol/transcript 2>/dev/null)
 
 fmt:
 	gofmt -w cmd internal

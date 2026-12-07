@@ -6,9 +6,9 @@ import (
 	"strings"
 	"sync"
 
-	"sessionman/internal/headless"
-	"sessionman/internal/runtime"
-	"sessionman/internal/sessions"
+	"github.com/xhcz/sessionman/internal/headless"
+	"github.com/xhcz/sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/sessions"
 )
 
 // Session adapts Client to headless.Session for AGY.

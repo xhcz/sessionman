@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"sessionman/internal/clibin"
-	"sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/clibin"
+	"github.com/xhcz/sessionman/internal/runtime"
 )
 
 type Report struct {

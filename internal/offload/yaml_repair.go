@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"sessionman/internal/sessions"
+	"github.com/xhcz/sessionman/internal/sessions"
 	"gopkg.in/yaml.v3"
 )
 

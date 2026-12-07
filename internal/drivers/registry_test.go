@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/runtime"
 )
 
 func TestRegistryPreferenceOrderRouteAndIcon(t *testing.T) {

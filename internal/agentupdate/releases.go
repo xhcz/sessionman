@@ -19,7 +19,7 @@ import (
 	platform "runtime"
 	"strings"
 
-	"sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/runtime"
 )
 
 const piPackage = "@earendil-works/pi-coding-agent"

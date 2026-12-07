@@ -14,8 +14,8 @@ import (
 	"sort"
 	"strings"
 
-	"sessionman/internal/clibin"
-	"sessionman/internal/nativedirs"
+	"github.com/xhcz/sessionman/internal/clibin"
+	"github.com/xhcz/sessionman/internal/nativedirs"
 )
 
 type ExecRunner struct {

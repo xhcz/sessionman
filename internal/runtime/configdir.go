@@ -1,6 +1,6 @@
 package runtime
 
-import "sessionman/internal/nativedirs"
+import "github.com/xhcz/sessionman/internal/nativedirs"
 
 // ApplyDirs changes only the child environment so embedded callers keep their own directories.
 func ApplyDirs(plan *CommandPlan, sessionDir, configDir string) error {

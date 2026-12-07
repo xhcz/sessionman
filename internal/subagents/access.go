@@ -5,8 +5,8 @@ import (
 	"os"
 	"strings"
 
-	"sessionman/internal/agentparams"
-	"sessionman/internal/presets"
+	"github.com/xhcz/sessionman/internal/agentparams"
+	"github.com/xhcz/sessionman/internal/presets"
 )
 
 const (

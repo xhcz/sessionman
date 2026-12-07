@@ -6,14 +6,14 @@ import (
 	"path/filepath"
 	"slices"
 
-	"sessionman/internal/acp"
-	"sessionman/internal/agentparams"
-	"sessionman/internal/claudestream"
-	"sessionman/internal/codexrpc"
-	"sessionman/internal/headless"
-	"sessionman/internal/nativedirs"
-	"sessionman/internal/pirpc"
-	"sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/acp"
+	"github.com/xhcz/sessionman/internal/agentparams"
+	"github.com/xhcz/sessionman/internal/claudestream"
+	"github.com/xhcz/sessionman/internal/codexrpc"
+	"github.com/xhcz/sessionman/internal/headless"
+	"github.com/xhcz/sessionman/internal/nativedirs"
+	"github.com/xhcz/sessionman/internal/pirpc"
+	"github.com/xhcz/sessionman/internal/runtime"
 )
 
 func Open(agent string, stream *runtime.Stream, plan agentparams.Plan, h headless.Handlers) (headless.Session, error) {

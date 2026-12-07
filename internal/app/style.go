@@ -5,7 +5,7 @@ import (
 	"io"
 	"os"
 
-	"sessionman/internal/drivers"
+	"github.com/xhcz/sessionman/internal/drivers"
 )
 
 const (

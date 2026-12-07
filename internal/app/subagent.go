@@ -10,9 +10,9 @@ import (
 	"strings"
 	"syscall"
 
-	"sessionman/internal/agentparams"
-	"sessionman/internal/drivers"
-	"sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/agentparams"
+	"github.com/xhcz/sessionman/internal/drivers"
+	"github.com/xhcz/sessionman/internal/runtime"
 )
 
 func (a App) execAgent(ctx context.Context, args []string) error {

@@ -12,13 +12,13 @@ import (
 	"time"
 	"unicode"
 
-	"sessionman/internal/agentparams"
+	"github.com/xhcz/sessionman/internal/agentparams"
 
-	"sessionman/internal/presets"
-	"sessionman/internal/runtime"
-	"sessionman/internal/sessions"
-	"sessionman/internal/subagents"
 	"github.com/mattn/go-runewidth"
+	"github.com/xhcz/sessionman/internal/presets"
+	"github.com/xhcz/sessionman/internal/runtime"
+	"github.com/xhcz/sessionman/internal/sessions"
+	"github.com/xhcz/sessionman/internal/subagents"
 	"golang.org/x/term"
 )
 

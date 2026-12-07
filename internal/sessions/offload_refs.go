@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"sessionman/internal/nativedirs"
+	"github.com/xhcz/sessionman/internal/nativedirs"
 )
 
 const offloadRefScanChunkSize = 64 * 1024

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"sessionman/internal/nativedirs"
+	"github.com/xhcz/sessionman/internal/nativedirs"
 )
 
 // claudeProjectsRoot returns the claude projects directory, following

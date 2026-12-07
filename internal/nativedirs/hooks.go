@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"sessionman/internal/hookmount"
+	"github.com/xhcz/sessionman/internal/hookmount"
 )
 
 // hookMount carries what composing an agent root needs for unified hooks:
