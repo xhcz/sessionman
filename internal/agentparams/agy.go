@@ -1,8 +1,21 @@
 package agentparams
 
 // AgyMinimumAgentName is the shadow-home custom agent written by nativedirs
-// for --minimum runs: core file, shell, background task, and MCP tools only.
+// for --minimum runs: core file, shell, background task, and subagent tools only.
 const AgyMinimumAgentName = "sessionman-minimum"
+
+var AgyMinimumBaseTools = []string{
+	"read_file", "edit_file", "write_file", "run_command", "manage_task",
+	"invoke_subagent", "define_subagent", "manage_subagents", "send_message",
+}
+var AgyMinimumMCPTools = []string{"call_mcp_tool", "list_resources", "read_resource"}
+
+func AgyMinimumName(includeMCP bool) string {
+	if includeMCP {
+		return AgyMinimumAgentName + "-mcp"
+	}
+	return AgyMinimumAgentName
+}
 
 func buildAgy(t Transport, r Request) (Plan, error) {
 	if t != Interactive && t != ACP && t != Exec {
@@ -22,7 +35,7 @@ func buildAgy(t Transport, r Request) (Plan, error) {
 			args = append(args, "--include-default-customizations=false")
 		}
 		if r.Minimum {
-			args = append(args, "--agent", AgyMinimumAgentName)
+			args = append(args, "--agent", AgyMinimumName(len(r.MCP.Servers) > 0))
 		}
 		args = append(args, r.Flags...)
 		return Plan{
@@ -34,9 +47,6 @@ func buildAgy(t Transport, r Request) (Plan, error) {
 			Effort:       r.Effort,
 			SystemPrompt: r.SystemPrompt,
 		}, nil
-	}
-	if len(r.MCP.Servers) > 0 {
-		return unsupported("agy", t, "temporary MCP mount")
 	}
 	if t == Exec && r.SystemPrompt != "" {
 		return unsupported("agy", t, "system prompt")
@@ -61,7 +71,7 @@ func buildAgy(t Transport, r Request) (Plan, error) {
 		args = append(args, "--dangerously-skip-permissions")
 	}
 	if r.Minimum {
-		args = append(args, "--agent", AgyMinimumAgentName)
+		args = append(args, "--agent", AgyMinimumName(len(r.MCP.Servers) > 0))
 	}
 	args = append(args, r.Flags...)
 	return Plan{Args: args, SystemPrompt: r.SystemPrompt}, nil

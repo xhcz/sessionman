@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ func TestSessionOpenTurnAndSteer(t *testing.T) {
 	dir := t.TempDir()
 	mockBin := filepath.Join(dir, "pi")
 	script := `#!/bin/sh
+if [ "$1" = "--version" ]; then echo 1.0.0; exit; fi
 while IFS= read -r line; do
   case "$line" in
     *'"type":"get_state"'*)
@@ -38,7 +40,7 @@ done
 	if err := os.WriteFile(mockBin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	isolateShimPath(t, dir)
 
 	var gotUsage string
 	h, err := Open(sdk.TurnRequest{
@@ -85,11 +87,11 @@ func TestOpenConfigDirSetsChildPiHome(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	script := "#!/bin/sh\nprintf '%s\\n%s\\n' \"$PI_CODING_AGENT_DIR\" \"$SM_CONFIG_DIR\" > " + envFile + "\ncat >/dev/null\n"
+	script := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.0.0; exit; fi\nprintf '%s\\n%s\\n' \"$PI_CODING_AGENT_DIR\" \"$SM_CONFIG_DIR\" > " + envFile + "\ncat >/dev/null\n"
 	if err := os.WriteFile(filepath.Join(bin, "pi"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	isolateShimPath(t, bin)
 	t.Setenv("HOME", home)
 	t.Setenv("PI_CODING_AGENT_DIR", "")
 	t.Setenv("SM_NATIVE_PI_CODING_AGENT_DIR", "")
@@ -122,4 +124,22 @@ func TestOpenRejectsRelativeConfigDir(t *testing.T) {
 	if _, err := Open(sdk.TurnRequest{Agent: "pi", ConfigDir: "relative/config"}); err == nil {
 		t.Fatal("expected error for relative ConfigDir")
 	}
+}
+
+// A broken fixture must never fall through to an installed, signed-in agent.
+func isolateShimPath(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SM_CLI_INSTALL_ROOT", "")
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	for _, name := range []string{"sed", "cat"} {
+		tool, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(tool, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir)
 }

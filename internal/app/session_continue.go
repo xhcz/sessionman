@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	transcript "github.com/xhcz/sessionman/protocol/transcript"
 	"github.com/xhcz/sessionman/internal/agentparams"
 	"github.com/xhcz/sessionman/internal/drivers"
 	"github.com/xhcz/sessionman/internal/execution"
@@ -22,7 +23,6 @@ import (
 	"github.com/xhcz/sessionman/internal/offload"
 	"github.com/xhcz/sessionman/internal/runtime"
 	"github.com/xhcz/sessionman/internal/sessions"
-	transcript "github.com/xhcz/sessionman/protocol/transcript"
 )
 
 const sessionContinueUsage = "usage: sm [--json|--yaml] session continue <target-agent> [file] [--stream] [--duplex] [--keep-alive <duration>] [--model <model>] [--effort <level>] [--append-system-prompt <text>] [--mcp-config <file|json>] [--mode <normal|yolo>] [--user-config <true|false>] [--minimum] [--workspace <path>] [-- <native args...>]"
@@ -92,14 +92,12 @@ func (a App) sessionContinue(ctx context.Context, args []string) error {
 			return fmt.Errorf("--duplex cannot be combined with a transcript file argument")
 		}
 	}
+	request.MCP = nativedirs.MountedMCP(agent.ID, request.MCP, nativedirs.Cached(agent.ID))
 	model := request.Model
 
 	transport, ok := agentparams.HeadlessTransport(agent.ID)
 	if !ok {
 		return fmt.Errorf("%s has no headless continue adapter", agent.ID)
-	}
-	if _, err := agentparams.Build(agent.ID, transport, request); err != nil {
-		return err
 	}
 	// The caller owns this process (a host harness); SIGTERM/SIGINT must cancel
 	// the native turn's whole process group instead of orphaning it.
@@ -125,6 +123,21 @@ func (a App) sessionContinue(ctx context.Context, args []string) error {
 	}
 	workspace, err = resolveContinueWorkspace(workspace, detail.Workspace)
 	if err != nil {
+		return err
+	}
+	request.Cwd = workspace
+	var ad *nativedirs.AgentDirs
+	if agent.ID == "agy" {
+		if err := addBuiltinMCP(agent.ID, &request); err != nil {
+			return err
+		}
+		ad, err = nativedirs.ResolveAgyLaunch(nativedirs.FromEnv(), request, transport)
+		if err != nil {
+			return err
+		}
+		request.MCP = ad.MCP
+	}
+	if _, err := agentparams.Build(agent.ID, transport, request); err != nil {
 		return err
 	}
 	detail.Workspace = workspace
@@ -185,7 +198,7 @@ func (a App) sessionContinue(ctx context.Context, args []string) error {
 		transcriptStream = newContinueTranscriptStream(a, streamWriter, agent.ID, model, workspace, token, prefix, cancelExecution)
 	}
 
-	run, err := a.runContinue(execCtx, agent.ID, transport, request, prompt, transcriptStream, duplexCtrl)
+	run, err := a.runContinue(execCtx, agent.ID, transport, request, ad, prompt, transcriptStream, duplexCtrl)
 	if transcriptStream != nil {
 		if stopErr := transcriptStream.stop(); stopErr != nil {
 			return stopErr
@@ -280,7 +293,10 @@ func (a App) writeProtocolResumeSession(ctx context.Context, detail sessions.Pro
 		return sessions.WriteProtocolCodexSessionFile(detail, codexHome, provider)
 	}
 	if agentID == "agy" {
-		return sessions.WriteProtocolAgySessionFile(detail, nativedirs.AgyAppDataDir(a.Sessions.HomeDir))
+		return sessions.WriteProtocolAgySessionFileWithOptions(detail, nativedirs.AgyAppDataDir(a.Sessions.HomeDir), sessions.AgySessionOptions{
+			Minimum:    request.Minimum,
+			IncludeMCP: len(request.MCP.Servers) > 0,
+		})
 	}
 	return sessions.WriteProtocolSessionFile(detail, agentID, resumeStateDir(a.Sessions.HomeDir), a.Sessions.HomeDir)
 }
@@ -337,7 +353,10 @@ func (a App) writeResumeSession(ctx context.Context, detail sessions.Session, ag
 		return sessions.WriteCodexSessionFile(detail, codexHome, provider)
 	}
 	if agentID == "agy" {
-		return sessions.WriteAgySessionFile(detail, nativedirs.AgyAppDataDir(a.Sessions.HomeDir))
+		return sessions.WriteAgySessionFileWithOptions(detail, nativedirs.AgyAppDataDir(a.Sessions.HomeDir), sessions.AgySessionOptions{
+			Minimum:    request.Minimum,
+			IncludeMCP: len(request.MCP.Servers) > 0,
+		})
 	}
 	return sessions.WriteSessionFile(detail, agentID, resumeStateDir(a.Sessions.HomeDir), a.Sessions.HomeDir)
 }
@@ -519,7 +538,7 @@ func shutdownStream(stream *runtime.Stream) {
 	}
 }
 
-func (a App) runContinue(ctx context.Context, agentID string, transport agentparams.Transport, request runtime.RunRequest, prompt string, transcriptStream *continueTranscriptStream, duplexCtrl *duplexController) (continueRun, error) {
+func (a App) runContinue(ctx context.Context, agentID string, transport agentparams.Transport, request runtime.RunRequest, ad *nativedirs.AgentDirs, prompt string, transcriptStream *continueTranscriptStream, duplexCtrl *duplexController) (continueRun, error) {
 	if err := nativedirs.CachedError(agentID); err != nil {
 		return continueRun{}, err
 	}
@@ -531,7 +550,7 @@ func (a App) runContinue(ctx context.Context, agentID string, transport agentpar
 	if !ok {
 		return continueRun{}, fmt.Errorf("%s continue requires a stream runner", agentID)
 	}
-	plan := runtime.CommandPlan{Executable: mapped.Executable, Args: mapped.Args, Cwd: request.Cwd, UnsetEnv: []string{hooks.SessionReportEnv}, Agent: agentID}
+	plan := runtime.CommandPlan{Executable: mapped.Executable, Args: mapped.Args, ClaudeMCP: mapped.ClaudeMCP, NativeDirs: ad, Env: mapped.Env, Cwd: request.Cwd, UnsetEnv: []string{hooks.SessionReportEnv}, Agent: agentID}
 	if agentID == "agy" {
 		prepareAgyNativePlan("agy", &plan)
 	}

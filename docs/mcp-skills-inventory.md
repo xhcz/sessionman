@@ -43,7 +43,7 @@ Read-only local source/document inspection on 2026-10-20 established the paths; 
 
 - Pi installed `docs/skills.md:24–39`, `docs/environment-variables.md:81`, README no-MCP statement; running bundle's `collectAncestorAgentsSkillDirs` and `userAgentsSkillsDir` establish shared roots and project trust boundaries.
 - DSH installed `node_modules/@deepseek-ai/dsh-skill-filesystem/lib/index.js:78,155–177,556–582,799–808` establishes roots, direct bundle/flat shapes and repository boundary. Its MCP plugin discovery is not implemented here.
-- Codex local source `/Users/agent/work/codex/codex-rs/core-skills/src/loader.rs:310–415` and `config/src/loader/mod.rs:97–104`, `config_toml.rs:264–265` establish roots and MCP table format. Source evidence is not a claim about installed-version equivalence.
+- Codex local source `/path/to/codex/codex-rs/core-skills/src/loader.rs:310–415` and `config/src/loader/mod.rs:97–104`, `config_toml.rs:264–265` establish roots and MCP table format. Source evidence is not a claim about installed-version equivalence.
 - Claude installed 2.1.296 help and implementation establish local/user/project MCP scopes and JSON shape.
 
 TOML uses `github.com/pelletier/go-toml/v2 v2.2.4`, JSONC uses `github.com/tailscale/hujson v0.0.0-20260302212456-ecc657c15afd`; both avoid incomplete custom parsers. Exact module checksums are committed in `go.sum`.

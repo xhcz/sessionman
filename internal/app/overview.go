@@ -5,10 +5,14 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/xhcz/sessionman/internal/drivers"
 	"github.com/xhcz/sessionman/internal/runtime"
 )
+
+const overviewTimeout = 18 * time.Second
 
 type overviewStatus string
 
@@ -32,16 +36,23 @@ type overviewResult struct {
 }
 
 type agentOverview struct {
-	ID       string                 `json:"id" yaml:"id"`
-	Name     string                 `json:"name" yaml:"name"`
-	Status   overviewStatus         `json:"status" yaml:"status"`
-	Accounts []runtime.AuthProvider `json:"accounts,omitempty" yaml:"accounts,omitempty"`
-	Models   *modelsOverview        `json:"models,omitempty" yaml:"models,omitempty"`
-	Usage    *usageEntry            `json:"usage,omitempty" yaml:"usage,omitempty"`
+	Warning    string                 `json:"warning,omitempty" yaml:"warning,omitempty"`
+	ID         string                 `json:"id" yaml:"id"`
+	Name       string                 `json:"name" yaml:"name"`
+	Status     overviewStatus         `json:"status" yaml:"status"`
+	Error      string                 `json:"error,omitempty" yaml:"error,omitempty"`
+	Path       string                 `json:"path,omitempty" yaml:"path,omitempty"`
+	Version    string                 `json:"version,omitempty" yaml:"version,omitempty"`
+	Auth       string                 `json:"auth,omitempty" yaml:"auth,omitempty"`
+	ErrorStage string                 `json:"error_stage,omitempty" yaml:"error_stage,omitempty"`
+	Accounts   []runtime.AuthProvider `json:"accounts,omitempty" yaml:"accounts,omitempty"`
+	Models     *modelsOverview        `json:"models,omitempty" yaml:"models,omitempty"`
+	Usage      *usageEntry            `json:"usage,omitempty" yaml:"usage,omitempty"`
 }
 
 type modelsOverview struct {
 	Status modelStatus     `json:"status" yaml:"status"`
+	Error  string          `json:"error,omitempty" yaml:"error,omitempty"`
 	Items  []overviewModel `json:"items,omitempty" yaml:"items,omitempty"`
 }
 
@@ -59,50 +70,59 @@ func (a App) overview(ctx context.Context, args []string) error {
 		}
 		return fmt.Errorf("usage: sm [--json|--yaml] status [--usage]")
 	}
-	agents := a.Registry.All()
-	result := overviewResult{Agents: make([]agentOverview, 0, len(agents))}
-	for _, agent := range agents {
-		detection := a.detectInstalled(ctx, agent)
-		item := a.queryAgentOverview(ctx, agent, detection)
-		if includeUsage && item.Status == overviewReady && hasCapability(agent.Capabilities, runtime.CapabilityUsage) && agent.Usage != nil {
-			entry := a.queryAgentUsageEntry(ctx, agent)
-			item.Usage = &entry
-		}
-		result.Agents = append(result.Agents, item)
-	}
+	result := a.collectOverview(ctx, includeUsage, overviewTimeout)
 	if a.Output != OutputText {
 		return writeStructured(a.Stdout, result, a.Output)
 	}
 	return writeOverviewTree(a.Stdout, result, a.Color)
 }
 
-func (a App) detectAgent(ctx context.Context, agent runtime.Agent) runtime.Detection {
-	detection := a.detectInstalled(ctx, agent)
-	if !detection.Installed {
-		return detection
+func (a App) collectOverview(ctx context.Context, includeUsage bool, timeout time.Duration) overviewResult {
+	agents := a.Registry.All()
+	result := overviewResult{Agents: make([]agentOverview, len(agents))}
+	var wg sync.WaitGroup
+	for i, agent := range agents {
+		wg.Add(1)
+		go func(idx int, ag runtime.Agent) {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
+			detection := a.detectAgent(ctx, ag)
+			item := a.queryAgentOverview(ctx, ag, detection)
+			if includeUsage && item.Auth == "logged_in" && hasCapability(ag.Capabilities, runtime.CapabilityUsage) && ag.Usage != nil {
+				entry := a.queryAgentUsageEntry(ctx, ag)
+				item.Usage = &entry
+			}
+			result.Agents[idx] = item
+		}(i, agent)
 	}
-	result, err := a.Runner.Execute(ctx, runtime.CommandPlan{Executable: detection.Path, Args: []string{"--version"}}, runtime.ExecuteOptions{})
-	if err == nil {
-		detection.Version = firstLine(result.Stdout + result.Stderr)
-	}
-	return detection
+	wg.Wait()
+	return result
 }
 
-func (a App) detectInstalled(ctx context.Context, agent runtime.Agent) runtime.Detection {
-	detection := runtime.Detection{ID: agent.ID, Name: agent.Name, Capabilities: agent.Capabilities, Icon: drivers.Icon(agent)}
-	path, err := a.agentPath(ctx, agent.Binary)
-	if err != nil {
-		return detection
+func (a App) detectAgent(ctx context.Context, agent runtime.Agent) runtime.Detection {
+	candidate, err := a.resolveAgent(ctx, agent.Binary)
+	detection := runtime.Detection{
+		ID: agent.ID, Name: agent.Name, Capabilities: agent.Capabilities, Icon: drivers.Icon(agent),
+		Path: candidate.Path, Version: firstLine(candidate.Version), Installed: candidate.Path != "",
+		Warning: runtime.RedactSecrets(candidate.Warning),
 	}
-	detection.Installed = true
-	detection.Path = path
+	if err != nil && detection.Installed {
+		detection.Error = runtime.RedactSecrets(err.Error())
+	}
 	return detection
 }
 
 func (a App) queryAgentOverview(ctx context.Context, agent runtime.Agent, detection runtime.Detection) agentOverview {
-	item := agentOverview{ID: detection.ID, Name: detection.Name}
+	item := agentOverview{ID: detection.ID, Name: detection.Name, Warning: detection.Warning, Path: detection.Path, Version: detection.Version}
 	if !detection.Installed {
 		item.Status = overviewNotInstalled
+		return item
+	}
+	if detection.Error != "" {
+		item.Status = overviewUnknown
+		item.ErrorStage = "version"
+		item.Error = detection.Error
 		return item
 	}
 	if !hasCapability(agent.Capabilities, runtime.CapabilityAuthStatus) {
@@ -112,15 +132,28 @@ func (a App) queryAgentOverview(ctx context.Context, agent runtime.Agent, detect
 	status, err := agent.Auth.Status(ctx, a.Runner)
 	if err != nil {
 		item.Status = overviewUnknown
+		item.Auth = "unknown"
+		item.ErrorStage = "auth"
+		item.Error = runtime.RedactSecrets(err.Error())
 		return item
 	}
 	if len(status.Providers) == 0 {
+		item.Auth = "not_logged_in"
 		item.Status = overviewNotLoggedIn
 		return item
 	}
+	item.Auth = "logged_in"
 	item.Status = overviewReady
 	item.Accounts = status.Providers
 	item.Models = a.queryModels(ctx, agent)
+	if hasCapability(agent.Capabilities, runtime.CapabilityModelList) && item.Models.Status != modelsAvailable {
+		item.Status = overviewUnknown
+		item.ErrorStage = "models"
+		item.Error = item.Models.Error
+		if item.Error == "" {
+			item.Error = "no models available"
+		}
+	}
 	return item
 }
 
@@ -130,7 +163,7 @@ func (a App) queryModels(ctx context.Context, agent runtime.Agent) *modelsOvervi
 	}
 	models, err := agent.Models.ListModels(ctx, a.Runner)
 	if err != nil {
-		return &modelsOverview{Status: modelsUnknown}
+		return &modelsOverview{Status: modelsUnknown, Error: runtime.RedactSecrets(err.Error())}
 	}
 	if len(models) == 0 {
 		return &modelsOverview{Status: modelsNone}
@@ -170,7 +203,12 @@ func writeOverviewTree(writer io.Writer, result overviewResult, color bool) erro
 		if _, err := fmt.Fprintf(writer, "%s %s\n", colorize(color, ansiDim, branch), label); err != nil {
 			return err
 		}
-		if item.Status != overviewReady {
+		if item.Error != "" {
+			if _, err := fmt.Fprintf(writer, "%s%s: %s\n", continuation, item.ErrorStage, item.Error); err != nil {
+				return err
+			}
+		}
+		if item.Auth != "logged_in" {
 			continue
 		}
 		if err := writeAccountsTree(writer, continuation, item.Accounts, color); err != nil {
@@ -287,14 +325,13 @@ func writeUsageTree(writer io.Writer, prefix string, usage *usageEntry, color bo
 			if len(usage.Groups) > 1 {
 				name = g.Name + " · " + name
 			}
-			lines = append(lines, formatUsageWindowLine(runtime.UsageWindow{
-				Name:             name,
-				Window:           w.Window,
-				UsedPercent:      w.UsedPercent,
-				RemainingPercent: w.RemainingPercent,
-				ResetsAt:         w.ResetsAt,
-			}, color))
+			wCopy := w
+			wCopy.Name = name
+			lines = append(lines, formatUsageWindowLine(wCopy, color))
 		}
+	}
+	if usage.Note != "" {
+		lines = append(lines, usage.Note)
 	}
 	if usage.ResetCredits != nil {
 		lines = append(lines, fmt.Sprintf("reset credits: %d available", *usage.ResetCredits))

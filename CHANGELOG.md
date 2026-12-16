@@ -4,6 +4,19 @@ All notable changes to SessionMan are documented here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.25.8] - 2026-12-07
+
+### Fixed
+
+- Write `sessionman-minimum` custom-agent metadata (`trajectory_metadata_blob` and `conversation_summaries.agent_name`) when synthesizing AGY sessions under `--minimum`, so `agy` honors `--minimum` on `session/resume`.
+
+## [0.25.7] - 2026-12-07
+
+### Added
+
+- Opt-in lazy resident Codex keep-alive daemon (`sm session continue --keep-alive <duration> | SM_CONTINUE_KEEP_ALIVE`), off by default, that reuses a warm `codex app-server` thread per isolated environment/scope and exits automatically after the idle TTL or when the owner process exits.
+- `TrimExternalSubagent`, optimal context token preset configuration, and stepped parent notifications for external subagents.
+
 ## [0.25.6] - 2026-12-04
 
 ### Changed
@@ -649,7 +662,7 @@ All notable changes to SessionMan are documented here. The format follows [Keep 
 - `sm preset serve` is now `sm mcp serve`; `sm mcp` gains `serve` beside `list` and `show`.
 - `preset` is now `preset`: `sm preset list|show`, `~/.sessionman/presets/<name>/PRESET.md`, and the matching interactive home, MCP instructions, and tool descriptions.
 - `provider` is now `agent` in `--source <agent>`, the `session list` output and `--sort agent`, the exported filename `<agent>-<title>-<id8>.json`, and the hook `__dispatch --agent` flag.
-- The unified transcript field `provider` is now `agent` (agentx-protocol `go/v0.2.0`, module `sessionman/protocol/transcript`); transcripts exported by earlier versions no longer import.
+- The unified transcript field `provider` is now `agent` (agentx-protocol `go/v0.2.0`, module `github.com/xhcz/sessionman/protocol/transcript`); transcripts exported by earlier versions no longer import.
 - `sm list` is now `sm status`.
 
 ### Removed

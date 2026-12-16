@@ -769,11 +769,17 @@ func WriteProtocolAgyDatabaseFile(detail ProtocolSession, path string) error {
 	if err != nil {
 		return err
 	}
-	return writeAgyStepsDatabase(detail.ID, detail.Workspace, detail.StartedAt, steps, path)
+	return writeAgyStepsDatabase(detail.ID, detail.Workspace, detail.StartedAt, steps, path, AgySessionOptions{})
 }
 
 // WriteProtocolAgySessionFile writes a Protocol 2.0 session into AGY's SQLite store.
 func WriteProtocolAgySessionFile(detail ProtocolSession, appDataDir string) (string, error) {
+	return WriteProtocolAgySessionFileWithOptions(detail, appDataDir, AgySessionOptions{})
+}
+
+// WriteProtocolAgySessionFileWithOptions writes a Protocol 2.0 session into
+// AGY's SQLite store with optional custom-agent metadata (such as --minimum).
+func WriteProtocolAgySessionFileWithOptions(detail ProtocolSession, appDataDir string, opts AgySessionOptions) (string, error) {
 	id, path := agySessionPath(appDataDir)
 	detail.ID = id
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -783,10 +789,10 @@ func WriteProtocolAgySessionFile(detail ProtocolSession, appDataDir string) (str
 	if err != nil {
 		return "", err
 	}
-	if err := writeAgyStepsDatabase(detail.ID, detail.Workspace, detail.StartedAt, steps, path); err != nil {
+	if err := writeAgyStepsDatabase(detail.ID, detail.Workspace, detail.StartedAt, steps, path, opts); err != nil {
 		return "", err
 	}
-	if err := upsertAgySummary(appDataDir, id, detail.Workspace, detail.Title, "", steps); err != nil {
+	if err := upsertAgySummary(appDataDir, id, detail.Workspace, detail.Title, "", steps, opts); err != nil {
 		_ = os.Remove(path)
 		return "", err
 	}

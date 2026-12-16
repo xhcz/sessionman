@@ -14,11 +14,11 @@ import (
 
 	"github.com/xhcz/sessionman/internal/agentparams"
 
-	"github.com/mattn/go-runewidth"
 	"github.com/xhcz/sessionman/internal/presets"
 	"github.com/xhcz/sessionman/internal/runtime"
 	"github.com/xhcz/sessionman/internal/sessions"
 	"github.com/xhcz/sessionman/internal/subagents"
+	"github.com/mattn/go-runewidth"
 	"golang.org/x/term"
 )
 
@@ -358,25 +358,8 @@ func (a App) startPreset(ctx context.Context, reader *bufio.Reader, home string,
 	if problem != "" {
 		return a.startFailure(ctx, reader, home, p, problem, true)
 	}
-	if agent.ID == "codex" {
-		injectCodexSessionMan(&request)
-	}
-	if agent.ID == "claude" {
-		if err := a.injectClaudeSessionMan(&request); err != nil {
-			return a.startFailure(ctx, reader, home, p, err.Error(), false)
-		}
-	}
-	if agent.ID == "pi" {
-		if err := injectPiSessionMan(a.Sessions.HomeDir, &request, true); err != nil {
-			return a.startFailure(ctx, reader, home, p, err.Error(), false)
-		}
-	}
-	if agent.ID == "agy" {
-		release, err := injectAgySessionMan(a.Sessions.HomeDir, true, request.SystemPrompt != "")
-		if err != nil {
-			return a.startFailure(ctx, reader, home, p, err.Error(), false)
-		}
-		defer release()
+	if err := injectBuiltinMCP(agent.ID, &request); err != nil {
+		return a.startFailure(ctx, reader, home, p, err.Error(), false)
 	}
 	plan, err := agent.Launch.PlanRun(request)
 	if err == nil {

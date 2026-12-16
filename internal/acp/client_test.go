@@ -335,3 +335,25 @@ func TestSessionWiresHeadlessOnUsage(t *testing.T) {
 		t.Fatalf("Turn 2 fallback usage = %s, want inputTokens=700 outputTokens=50", string(usages[0]))
 	}
 }
+
+func TestPromptPreservesNativeResultAtEOF(t *testing.T) {
+	for _, stopReason := range []string{"end_turn", "cancelled"} {
+		t.Run(stopReason, func(t *testing.T) {
+			stream, cleanup := startFakeACPStream(t, func(req fakeACPReq, send func(any)) {
+				send(map[string]any{"id": req.ID, "result": map[string]any{"stopReason": stopReason}})
+			})
+			defer cleanup()
+			c := New(stream, Handlers{})
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			res, err := c.Prompt(ctx, "sess-1", "finish before exiting", func() {
+				_ = stream.CloseStdin()
+				// Both the result and EOF are ready before Prompt begins waiting.
+				<-c.closed
+			})
+			if err != nil || res.StopReason != stopReason {
+				t.Fatalf("Prompt = %+v, %v; want %s", res, err, stopReason)
+			}
+		})
+	}
+}

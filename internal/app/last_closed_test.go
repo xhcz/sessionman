@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/xhcz/sessionman/internal/drivers"
-	"github.com/xhcz/sessionman/internal/fslink"
 	"github.com/xhcz/sessionman/internal/hooks"
 	"github.com/xhcz/sessionman/internal/nativedirs"
 	"github.com/xhcz/sessionman/internal/presets"
@@ -498,70 +497,6 @@ func TestExecuteTrackedSessionConcurrentDistinctReports(t *testing.T) {
 	got, ok, err := application.Sessions.LatestClosed()
 	if err != nil || !ok || (got.ID != idA && got.ID != idB) {
 		t.Fatalf("LatestClosed() after concurrent runs = %+v, ok=%v, err=%v", got, ok, err)
-	}
-}
-
-func TestInjectAgySessionManLeaseLocking(t *testing.T) {
-	home := t.TempDir()
-	isolateLastClosedEnv(t, home)
-
-	linkPath := filepath.Join(home, ".gemini", "config", "plugins", "sessionman")
-	stateDir := filepath.Join(home, ".local", "state", "sessionman", "agy-plugin")
-	pluginDir := filepath.Join(stateDir, "plugin")
-	leasesDir := filepath.Join(stateDir, "leases")
-
-	// Acquire two concurrent leases.
-	release1, err := injectAgySessionMan(home, true, false)
-	if err != nil {
-		t.Fatalf("injectAgySessionMan #1: %v", err)
-	}
-	release2, err := injectAgySessionMan(home, true, false)
-	if err != nil {
-		release1()
-		t.Fatalf("injectAgySessionMan #2: %v", err)
-	}
-
-	// Verify link points to pluginDir and hooks.json contains __session_start agy.
-	if owned, err := fslink.PointsTo(linkPath, pluginDir); err != nil || !owned {
-		t.Fatalf("fslink.PointsTo(%s, %s) = %v, err=%v; want true, nil", linkPath, pluginDir, owned, err)
-	}
-	hooksData, err := os.ReadFile(filepath.Join(pluginDir, "hooks.json"))
-	if err != nil {
-		t.Fatalf("read mounted agy hooks.json: %v", err)
-	}
-	var parsed struct {
-		SessionMan struct {
-			SessionStart []struct {
-				Command string `json:"command"`
-			} `json:"SessionStart"`
-		} `json:"sessionman"`
-	}
-	if err := json.Unmarshal(hooksData, &parsed); err != nil {
-		t.Fatalf("parse hooks.json: %v", err)
-	}
-	if len(parsed.SessionMan.SessionStart) == 0 || !strings.Contains(parsed.SessionMan.SessionStart[0].Command, "hook __session_start agy") {
-		t.Fatalf("native agy plugin hooks.json missing __session_start agy: %s", string(hooksData))
-	}
-
-	// Plant a stale unlocked .lease file (simulating a crashed process).
-	staleLease := filepath.Join(leasesDir, "999999-stale.lease")
-	if err := os.WriteFile(staleLease, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	// Release #1: lease #2 is still locked, so symlink MUST remain; stale lease gets cleaned up.
-	release1()
-	if owned, err := fslink.PointsTo(linkPath, pluginDir); err != nil || !owned {
-		t.Fatalf("symlink removed prematurely while lease #2 still active: owned=%v err=%v", owned, err)
-	}
-	if _, err := os.Stat(staleLease); !os.IsNotExist(err) {
-		t.Fatalf("stale unlocked lease file was not cleaned up: err=%v", err)
-	}
-
-	// Release #2 (last live lease): symlink MUST now be removed.
-	release2()
-	if _, err := os.Lstat(linkPath); !os.IsNotExist(err) {
-		t.Fatalf("symlink %s still exists after all leases released: err=%v", linkPath, err)
 	}
 }
 

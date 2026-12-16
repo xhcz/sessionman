@@ -85,6 +85,7 @@ type Client struct {
 
 	notesMu     sync.Mutex
 	notes       chan noteItem
+	notesDone   chan struct{}
 	notesClosed bool
 }
 
@@ -94,12 +95,13 @@ func New(stream *runtime.Stream, h Handlers) *Client {
 	}
 	notes := make(chan noteItem, 256)
 	c := &Client{
-		agent:    h.Agent,
-		stream:   stream,
-		handlers: h,
-		pending:  map[int]chan reply{},
-		closed:   make(chan struct{}),
-		notes:    notes,
+		agent:     h.Agent,
+		stream:    stream,
+		handlers:  h,
+		pending:   map[int]chan reply{},
+		closed:    make(chan struct{}),
+		notes:     notes,
+		notesDone: make(chan struct{}),
 	}
 	var onUsage func(json.RawMessage)
 	if h.OnUsage != nil {
@@ -119,6 +121,7 @@ func New(stream *runtime.Stream, h Handlers) *Client {
 				c.handlers.OnLine(item.line)
 			}
 		}
+		close(c.notesDone)
 		if c.handlers.OnExit != nil {
 			c.handlers.OnExit()
 		}
@@ -140,6 +143,8 @@ func (c *Client) drainNotes() {
 	done := make(chan struct{})
 	if c.enqueueNote(noteItem{fn: func() { close(done) }}) {
 		<-done
+	} else {
+		<-c.notesDone
 	}
 }
 
@@ -405,9 +410,7 @@ func (c *Client) Cancel(sessionID string) error {
 	if err != nil {
 		return err
 	}
-	err = c.stream.WriteLine(string(raw))
-	c.turn.OnCancel()
-	return err
+	return c.stream.WriteLine(string(raw))
 }
 
 // SteerActive delivers mid-turn input only while a turn is active, returning
@@ -487,14 +490,12 @@ func (c *Client) Prompt(ctx context.Context, sessionID, text string, onReady fun
 
 	select {
 	case <-doneCh:
-		c.drainNotes()
-		res := turn.Result()
-		if res.Err != nil {
-			return res, fmt.Errorf("%s session/prompt failed %s", c.agent, res.Err.Error())
-		}
-		return res, nil
 	case <-c.closed:
-		return PromptResult{}, fmt.Errorf("%s %w without completing the turn; stderr: %s", c.agent, headless.ErrExited, runtime.RedactSecrets(strings.TrimSpace(c.stream.Stderr())))
+		select {
+		case <-doneCh:
+		default:
+			return PromptResult{}, fmt.Errorf("%s %w without completing the turn; stderr: %s", c.agent, headless.ErrExited, runtime.RedactSecrets(strings.TrimSpace(c.stream.Stderr())))
+		}
 	case <-ctx.Done():
 		turn.Close()
 		raw, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]any{"sessionId": sessionID}})
@@ -502,6 +503,12 @@ func (c *Client) Prompt(ctx context.Context, sessionID, text string, onReady fun
 		c.stream.Kill()
 		return PromptResult{}, ctx.Err()
 	}
+	c.drainNotes()
+	res := turn.Result()
+	if res.Err != nil {
+		return res, fmt.Errorf("%s session/prompt failed %s", c.agent, res.Err.Error())
+	}
+	return res, nil
 }
 
 // ParseLine extracts either an agent text chunk from session/update or a v1 prompt response.

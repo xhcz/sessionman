@@ -3,6 +3,7 @@ package claudestream
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/xhcz/sessionman/internal/headless"
 )
@@ -113,5 +114,27 @@ func TestObserveResetsAssistantUsageOnNewTurn(t *testing.T) {
 	c.observe(`{"type":"result","subtype":"success","is_error":false,"result":"r2","usage":{"input_tokens":200,"output_tokens":20}}`)
 	if len(usages) != 2 {
 		t.Fatalf("turn 2: expected fallback OnUsage after reset, got %d: %v", len(usages), usages)
+	}
+}
+
+func TestInterruptRequestDoesNotOverrideNativeResult(t *testing.T) {
+	for _, tc := range []struct {
+		result               string
+		completed, cancelled bool
+		failure              string
+	}{
+		{`{"type":"result","subtype":"success","result":"done"}`, true, false, ""},
+		{`{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["backend rejected request"]}`, false, false, "backend rejected request"},
+		{`{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["Interrupted by user"]}`, false, true, ""},
+	} {
+		c := &Client{turn: &turn{done: make(chan struct{}), interruptRequested: true}, grace: time.Hour}
+		c.observe(tc.result)
+		c.mu.Lock()
+		c.stopTimerLocked()
+		got := c.turn.res
+		c.mu.Unlock()
+		if got.Completed != tc.completed || got.Cancelled != tc.cancelled || got.Failure != tc.failure {
+			t.Fatalf("result for %s: %+v", tc.result, got)
+		}
 	}
 }

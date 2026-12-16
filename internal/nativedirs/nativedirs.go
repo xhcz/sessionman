@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/xhcz/sessionman/internal/agentparams"
 	"github.com/xhcz/sessionman/internal/fslink"
 )
 
@@ -195,6 +196,25 @@ func restoreEnv() {
 	}
 }
 
+// HostEnv restores only settings overridden by SM, including explicitly empty
+// Keychain selectors. It never changes the environment of concurrent probes.
+func HostEnv(agent string) (map[string]string, []string) {
+	values := map[string]string{}
+	var unset []string
+	for _, v := range AgentEnv(agent) {
+		marker, ok := os.LookupEnv(nativePrefix + v.Name)
+		if !ok {
+			continue
+		}
+		if value, set := decodeNative(marker); set {
+			values[v.Name] = value
+		} else {
+			unset = append(unset, v.Name)
+		}
+	}
+	return values, unset
+}
+
 // ApplyToProcess resolves all agents once and writes the results into sm's own
 // process environment so every code path (session lookup, history import, list)
 // and every child process sees the same directories. It writes nothing to disk;
@@ -307,9 +327,11 @@ func CodexHome() string {
 
 // AgentDirs is the resolved directory configuration for one agent.
 type AgentDirs struct {
-	Env      map[string]string
-	Args     []string
-	Symlinks []Symlink
+	MCP       agentparams.MCPConfig
+	mcpSource string
+	Env       map[string]string
+	Args      []string
+	Symlinks  []Symlink
 	// CDirs are directory entries Prepare creates in C so config links never
 	// dangle and the agent's own writes through them (e.g. skill installs) land in C.
 	CDirs      []string
@@ -385,7 +407,7 @@ func Resolve(agent string, dirs Dirs) (*AgentDirs, error) {
 	case "dsh":
 		ad, err = resolveDSH(dirs)
 	case "agy":
-		ad, err = resolveAgy(dirs)
+		ad, err = resolveAgy(dirs, agentparams.Request{}, "", false)
 	default:
 		return &AgentDirs{
 			Env: map[string]string{}, NativeHome: userHome(),
@@ -675,6 +697,9 @@ func resolvePi(dirs Dirs) (*AgentDirs, error) {
 		if err := mountUnifiedSkills(ad, dirs, piHome, configSource, "skills"); err != nil {
 			return nil, err
 		}
+		if err := mountUnifiedMCP(ad, "pi", dirs, piHome, configSource); err != nil {
+			return nil, err
+		}
 		ad.SessionRoots = []string{filepath.Join(piHome, "sessions")}
 	} else {
 		// C only: shadow home; sessions stay native
@@ -690,6 +715,9 @@ func resolvePi(dirs Dirs) (*AgentDirs, error) {
 			return nil, err
 		}
 		if err := mountUnifiedSkills(ad, dirs, shadow, configSource, "skills"); err != nil {
+			return nil, err
+		}
+		if err := mountUnifiedMCP(ad, "pi", dirs, shadow, configSource); err != nil {
 			return nil, err
 		}
 		ad.Symlinks = append(ad.Symlinks, Symlink{
@@ -892,87 +920,20 @@ func resolveDSH(dirs Dirs) (*AgentDirs, error) {
 	return ad, nil
 }
 
-const agyMinimumAgentRel = "config/agents/sessionman-minimum.md"
-
-const agyMinimumAgentContent = `---
-name: sessionman-minimum
-description: Minimal coding runtime with file, shell, background task, subagent, and MCP tools.
+func agyMinimumAgent(includeMCP bool) (string, []byte) {
+	name := agentparams.AgyMinimumName(includeMCP)
+	tools := append([]string(nil), agentparams.AgyMinimumBaseTools...)
+	if includeMCP {
+		tools = append(tools, agentparams.AgyMinimumMCPTools...)
+	}
+	return name + ".md", []byte(fmt.Sprintf(`---
+name: %s
+description: Minimal coding runtime with file, shell, background task, and subagent tools.
 mainAgent: true
 subagent: false
-tools: [read_file, edit_file, write_file, run_command, manage_task, call_mcp_tool, list_resources, read_resource, invoke_subagent, define_subagent, manage_subagents, send_message]
+tools: [%s]
 ---
-`
-
-func resolveAgy(dirs Dirs) (*AgentDirs, error) {
-	native := NativeRoot("agy", "")
-	nativeAppData := nativeSessionRoots("agy", "")[0]
-	ad := &AgentDirs{
-		Env: map[string]string{}, NativeHome: native, ConfigDir: filepath.Join(native, "config"),
-		AppDataDir:   nativeAppData,
-		SessionRoots: []string{nativeAppData},
-	}
-
-	if dirs.Empty() {
-		return ad, nil
-	}
-
-	// C set: gemini_dir is an sm-owned shadow because it also holds sm's own
-	// agy plugin (hooks and MCP), an sm artifact rather than user config; user config entries
-	// from C are symlinked into it.
-	geminiDir := native
-	if dirs.ConfigDir != "" {
-		mount, err := loadHookMount(dirs)
-		if err != nil {
-			return nil, err
-		}
-		shadow := ad.useShadow("agy")
-		geminiDir = filepath.Join(shadow, ".gemini")
-		ad.Args = append(ad.Args, "--gemini_dir="+geminiDir)
-		ad.ConfigDir = filepath.Join(geminiDir, "config")
-		configSource := filepath.Join(dirs.ConfigDir, "agy", "config")
-		// plugins/ is not linked: it holds sm's plugin, not user config.
-		ad.linkConfig(filepath.Join(geminiDir, "config"), configSource, []configEntry{
-			{"settings.json", false},
-			{"skills", true},
-			{"rules", true},
-			{"mcp_config.json", false},
-		}, true)
-		if err := mount.mountAgy(ad, geminiDir); err != nil {
-			return nil, err
-		}
-		agyConfig := filepath.Join(geminiDir, "config")
-		if err := mountUnifiedSkills(ad, dirs, agyConfig, configSource, "config/skills"); err != nil {
-			return nil, err
-		}
-		if err := mountUnifiedMCP(ad, "agy", dirs, agyConfig, configSource); err != nil {
-			return nil, err
-		}
-		ad.Generated = append(ad.Generated, agyMinimumAgentRel)
-		ad.PatchFiles = append(ad.PatchFiles, PatchFile{
-			Path:    filepath.Join(geminiDir, filepath.FromSlash(agyMinimumAgentRel)),
-			Content: []byte(agyMinimumAgentContent),
-		})
-	}
-
-	if dirs.SessionDir != "" {
-		sessionDir := filepath.Join(dirs.SessionDir, "agy")
-		rel, err := filepath.Rel(geminiDir, sessionDir)
-		if err != nil {
-			return nil, fmt.Errorf("agy --app_data_dir cannot be expressed relative to gemini_dir %s: %w", geminiDir, err)
-		}
-		ad.Args = append(ad.Args, "--app_data_dir="+rel)
-		ad.AppDataDir = sessionDir
-		ad.SessionRoots = []string{sessionDir}
-		ad.Limitation = "agy: CLI settings.json lives with the session dir"
-	} else if dirs.ConfigDir != "" {
-		nativeRel, err := filepath.Rel(geminiDir, nativeAppData)
-		if err != nil {
-			return nil, fmt.Errorf("agy --app_data_dir cannot be expressed relative to gemini_dir %s: %w", geminiDir, err)
-		}
-		ad.Args = append(ad.Args, "--app_data_dir="+nativeRel)
-	}
-
-	return ad, nil
+`, name, strings.Join(tools, ", ")))
 }
 
 // HelpText returns the per-agent limitation documentation.

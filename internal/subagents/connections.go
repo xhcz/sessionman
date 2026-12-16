@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
 	"time"
 )
 
@@ -46,13 +45,7 @@ func Connections(home string) []Connection {
 		if json.Unmarshal(data, &c) != nil {
 			continue
 		}
-		process, err := os.FindProcess(c.PID)
-		if err != nil {
-			continue
-		}
-		err = process.Signal(syscall.Signal(0))
-		process.Release()
-		if err == nil {
+		if pidAlive(c.PID) {
 			result = append(result, c)
 		}
 	}

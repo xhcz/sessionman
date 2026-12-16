@@ -11,7 +11,7 @@ Source: native session files at `~/.claude/projects/`.
 ```
 
 **CWD encoding:** replace all `/` with `-`.
-Example: `/Users/agent/work` → `-Users-agent-work`
+Example: `/path/to` → `-path-to`
 
 **Resume token:** the UUID (filename without `.jsonl`), passed as `claude --resume <uuid>`.
 

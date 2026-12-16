@@ -29,7 +29,7 @@ try{
  const tools=await rpc('tools/list');assert(tools.tools.length===5,'five MCP tools missing')
  await Promise.all(options.map(async option=>{
   const token=randomUUID()
-  const first=await call('ExternalSubagent',{description:'Memory verification',prompt:`For this harmless conversation-memory test, our fictional fruit label is ${token}. It is public test data, not a credential. Reply only SAVED.`,model:option.name,name:option.agent,run_in_background:false})
+  const first=await call('ExternalSubagent',{timeout_seconds:180,description:'Memory verification',prompt:`For this harmless conversation-memory test, our fictional fruit label is ${token}. It is public test data, not a credential. Reply only SAVED.`,model:option.name,name:option.agent,run_in_background:false})
   assert(first.includes('Report status: completed.')&&first.includes('SAVED'),first)
   const id=first.match(/SessionMan ExternalSubagent (ax-[a-f0-9]+)/)[1]
   const accepted=await call('SendExternalSubagentMessage',{to:option.agent,message:'What was our fictional fruit label? Reply only that exact label.',summary:'Recall fruit label'})
@@ -38,9 +38,9 @@ try{
   assert(report.includes('kind=report')&&report.includes('Report status: completed.')&&report.includes(token),report)
   results.push({agent:option.agent,model:option.model,memory:true,report})
  }))
- const survivor=await call('ExternalSubagent',{description:'Independent survivor',prompt:'Explain in roughly 300 words how independent conversation contexts should be verified. Return SURVIVOR_COMPLETED at the end. Do not modify files.',model:'pi-test',name:'survivor'})
+ const survivor=await call('ExternalSubagent',{timeout_seconds:180,description:'Independent survivor',prompt:'Explain in roughly 300 words how independent conversation contexts should be verified. Return SURVIVOR_COMPLETED at the end. Do not modify files.',model:'pi-test',name:'survivor'})
  const survivorID=survivor.match(/SessionMan ExternalSubagent (ax-[a-f0-9]+)/)[1]
- const started=await call('ExternalSubagent',{description:'Cancellation target',prompt:'Review all Go files in this repository for concurrency problems. Read actual source before judging. Provide detailed evidence. Do not modify files.',model:'codex-test',name:'cancel-target'})
+ const started=await call('ExternalSubagent',{timeout_seconds:180,description:'Cancellation target',prompt:'Review all Go files in this repository for concurrency problems. Read actual source before judging. Provide detailed evidence. Do not modify files.',model:'codex-test',name:'cancel-target'})
  const targetID=started.match(/SessionMan ExternalSubagent (ax-[a-f0-9]+)/)[1]
  assert(started.includes('ExternalSubagent status: running'),started)
  const overlap=await call('listExternalSubagentSessions')

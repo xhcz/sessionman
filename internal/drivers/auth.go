@@ -25,6 +25,10 @@ type LoginExecutor interface {
 	Login(context.Context, runtime.Runner, runtime.ExecuteOptions) (runtime.CommandResult, error)
 }
 
+type LogoutExecutor interface {
+	Logout(context.Context, runtime.Runner, runtime.ExecuteOptions) (runtime.CommandResult, error)
+}
+
 func (d NativeAuth) PlanLogin() runtime.AuthPlan {
 	return runtime.AuthPlan{Command: d.Command, Instruction: d.Instruction}
 }
@@ -51,16 +55,22 @@ func (d NativeAuth) Status(ctx context.Context, runner runtime.Runner) (runtime.
 
 func parseClaudeAuthStatus(result runtime.CommandResult, executeErr error) (runtime.AuthStatus, error) {
 	var native struct {
-		LoggedIn         bool   `json:"loggedIn"`
+		LoggedIn         *bool  `json:"loggedIn"`
 		AuthMethod       string `json:"authMethod"`
 		SubscriptionType string `json:"subscriptionType"`
 	}
 	if err := json.Unmarshal([]byte(result.Stdout), &native); err != nil {
-		return runtime.AuthStatus{}, statusParseError("claude", executeErr, err)
+		return runtime.AuthStatus{}, statusParseError("claude", result.WithStderr(executeErr), err)
+	}
+	if executeErr != nil && !(native.LoggedIn != nil && !*native.LoggedIn && result.ExitCode == 1 && strings.TrimSpace(result.Stderr) == "") {
+		return runtime.AuthStatus{}, statusParseError("claude", result.WithStderr(executeErr), nil)
+	}
+	if native.LoggedIn == nil {
+		return runtime.AuthStatus{}, statusParseError("claude", nil, fmt.Errorf("missing boolean loggedIn"))
 	}
 	return runtime.AuthStatus{
 		Supported: true,
-		Providers: authProviders(native.LoggedIn, runtime.AuthProvider{
+		Providers: authProviders(*native.LoggedIn, runtime.AuthProvider{
 			ID: "claude", Method: native.AuthMethod, Subscription: native.SubscriptionType,
 		}),
 	}, nil
@@ -78,7 +88,7 @@ func parseCodexAuthStatus(result runtime.CommandResult, executeErr error) (runti
 			return runtime.AuthStatus{Supported: true, Providers: []runtime.AuthProvider{{ID: "codex", Method: method}}}, nil
 		}
 	}
-	return runtime.AuthStatus{}, statusParseError("codex", executeErr, nil)
+	return runtime.AuthStatus{}, statusParseError("codex", result.WithStderr(executeErr), fmt.Errorf("unrecognized output %q", output))
 }
 
 type ProviderAuth struct {
@@ -111,6 +121,14 @@ var ansiPattern = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 
 func stripANSI(value string) string {
 	return ansiPattern.ReplaceAllString(value, "")
+}
+
+// Some native probes put the error envelope on stdout and leave stderr empty.
+func probeFailure(result runtime.CommandResult, err error) error {
+	if strings.TrimSpace(result.Stderr) == "" {
+		result.Stderr = result.Stdout
+	}
+	return result.WithStderr(err)
 }
 
 func statusParseError(agent string, executeErr, parseErr error) error {

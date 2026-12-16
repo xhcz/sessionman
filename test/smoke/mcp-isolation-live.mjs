@@ -48,12 +48,12 @@ try{
  const tools=await rpc('tools/list')
  assert(JSON.stringify(tools.tools[0].inputSchema.properties.isolation.enum)===JSON.stringify(['worktree'])&&!/remote/i.test(JSON.stringify(tools.tools)),'tool schema offers more than worktree isolation or mentions remote')
  // Isolation only chooses where the agent works; yolo makes the write deterministic regardless of the user's native sandbox config.
- const probe=async(id,model,cmd,mode)=>{const marker=`[isolation ${id} ${randomUUID()}]`;const report=await call('ExternalSubagent',{description:`isolation ${id}`,prompt:shell(cmd,marker),model,isolation:'worktree',...(mode?{mode}:{}),run_in_background:false});const thread=threadFor(marker);assert(thread,`${id}: no native thread: ${report.text}`);const path=rollout(thread);const attempts=toolCalls(path).filter(c=>c.input.includes('printf'));assert(attempts.length>=1,`${id}: rollout ${path} shows no attempt`);return {report,thread,rollout:path,attempt:attempts[0].input.slice(0,300),output:attempts.map(a=>a.output).join('\n').slice(0,400),wt:worktreeOf(report.text),native:nativeRun(marker)}}
+ const probe=async(id,model,cmd,mode)=>{const marker=`[isolation ${id} ${randomUUID()}]`;const report=await call('ExternalSubagent',{timeout_seconds:180,description:`isolation ${id}`,prompt:shell(cmd,marker),model,isolation:'worktree',...(mode?{mode}:{}),run_in_background:false});const thread=threadFor(marker);assert(thread,`${id}: no native thread: ${report.text}`);const path=rollout(thread);const attempts=toolCalls(path).filter(c=>c.input.includes('printf'));assert(attempts.length>=1,`${id}: rollout ${path} shows no attempt`);return {report,thread,rollout:path,attempt:attempts[0].input.slice(0,300),output:attempts.map(a=>a.output).join('\n').slice(0,400),wt:worktreeOf(report.text),native:nativeRun(marker)}}
  const [write,normal,remote,failure]=await Promise.all([
   probe('write','iso','printf isolated > agent.txt','yolo'),
   probe('normal','iso','printf normal > normal.txt',null),
-  call('ExternalSubagent',{description:'unknown isolation',prompt:'Reply ok',model:'iso',isolation:'remote',run_in_background:false}),
-  call('ExternalSubagent',{description:'failure retention',prompt:'Reply ok',model:'iso-badmodel',isolation:'worktree',run_in_background:false}),
+  call('ExternalSubagent',{timeout_seconds:180,description:'unknown isolation',prompt:'Reply ok',model:'iso',isolation:'remote',run_in_background:false}),
+  call('ExternalSubagent',{timeout_seconds:180,description:'failure retention',prompt:'Reply ok',model:'iso-badmodel',isolation:'worktree',run_in_background:false}),
  ])
  // Success: the write lands in the worktree and the original is untouched.
  assert(!write.report.failed&&write.wt&&write.report.text.includes('Mode: yolo\n'),`write: ${write.report.text}`)
@@ -76,7 +76,7 @@ try{
  results.failure={worktree:failed[1],report:failure.text.slice(0,1500)}
  // Cancellation after partial output keeps the worktree and its uncommitted file.
  const marker=`[isolation cancel ${randomUUID()}]`
- const started=await call('ExternalSubagent',{description:'cancel retention',prompt:shell('printf partial > partial.txt && sleep 240',marker),model:'iso',isolation:'worktree',mode:'yolo',name:'cancel-me'})
+ const started=await call('ExternalSubagent',{timeout_seconds:180,description:'cancel retention',prompt:shell('printf partial > partial.txt && sleep 240',marker),model:'iso',isolation:'worktree',mode:'yolo',name:'cancel-me'})
  const cancelWt=worktreeOf(started.text)
  assert(!started.failed&&cancelWt,started.text)
  const partial=join(cancelWt[1],'sub','partial.txt')
@@ -87,7 +87,7 @@ try{
  results.cancellation={worktree:cancelWt[1],report:stopped.text.slice(0,1500),filesystem:read(partial)}
  // Pi: only the working directory changes.
  const piMarker=`[isolation pi ${randomUUID()}]`
- const pi=await call('ExternalSubagent',{description:'pi isolation',prompt:`Isolation acceptance ${piMarker}. Use ls on your current directory and list the file names you see. Do not write anything.`,model:'iso-pi',isolation:'worktree',run_in_background:false})
+ const pi=await call('ExternalSubagent',{timeout_seconds:180,description:'pi isolation',prompt:`Isolation acceptance ${piMarker}. Use ls on your current directory and list the file names you see. Do not write anything.`,model:'iso-pi',isolation:'worktree',run_in_background:false})
  const piWt=worktreeOf(pi.text)
  assert(!pi.failed&&piWt&&nativeRun(piMarker).input.cwd===join(piWt[1],'sub')&&pi.text.includes('tracked.txt'),`pi: ${pi.text}`)
  results.pi={worktree:piWt[1],nativeCwd:nativeRun(piMarker).input.cwd}

@@ -126,36 +126,12 @@ func TestCodexInstallPlan(t *testing.T) {
 	}
 }
 
-func TestPiInstallPlanBootstrapsNodeOnDemand(t *testing.T) {
-	unixPlan, err := piInstallPlan("@earendil-works/pi-coding-agent", "1.4.0", "darwin")
-	if err != nil {
-		t.Fatalf("darwin pi plan: %v", err)
+func TestPiStandaloneInstallPlan(t *testing.T) {
+	p, err := (PiInstaller{}).PlanInstall("1.9.1")
+	if err != nil || strings.Join(p.Args, " ") != "agent install pi --version 1.9.1" {
+		t.Fatalf("plan=%v err=%v", p, err)
 	}
-	if unixPlan.Executable != "sh" {
-		t.Fatalf("darwin expected sh, got %q", unixPlan.Executable)
-	}
-	unixScript := unixPlan.Args[1]
-	for _, want := range []string{"command -v npm", "https://nodejs.org/dist/latest-v22.x", "SHASUMS256.txt", "@earendil-works/pi-coding-agent@1.4.0"} {
-		if !strings.Contains(unixScript, want) {
-			t.Fatalf("darwin pi script missing %q", want)
-		}
-	}
-
-	winPlan, err := piInstallPlan("@earendil-works/pi-coding-agent", "", "windows")
-	if err != nil {
-		t.Fatalf("windows pi plan: %v", err)
-	}
-	if winPlan.Executable != "powershell" {
-		t.Fatalf("windows expected powershell, got %q", winPlan.Executable)
-	}
-	winScript := winPlan.Args[len(winPlan.Args)-1]
-	for _, want := range []string{"Get-Command npm", "https://nodejs.org/dist/latest-v22.x", "SHASUMS256.txt", "Expand-Archive", "@earendil-works/pi-coding-agent"} {
-		if !strings.Contains(winScript, want) {
-			t.Fatalf("windows pi script missing %q", want)
-		}
-	}
-
-	if _, err := piInstallPlan("@earendil-works/pi-coding-agent", "1.0.0;echo pwn", "linux"); err == nil {
-		t.Fatalf("expected error for invalid pi version")
+	if _, err := (PiInstaller{}).PlanInstall("../bad"); err == nil {
+		t.Fatal("accepted invalid version")
 	}
 }

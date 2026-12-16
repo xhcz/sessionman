@@ -1,0 +1,18 @@
+version: "1"
+
+defaults:
+  agent: pi
+  model: deepseek/deepseek-flash
+  isolation: readonly
+  timeout: 5m
+
+tests:
+  - id: core-agents-share-mcp-configuration
+    title: 使用同一份 SessionMan MCP 配置可在各核心 Agent 中调用相同工具
+    box: blackbox
+    spec: |
+      作为 SessionMan 用户，我提供一份指向同一个测试 MCP 服务的 SessionMan 配置。
+      无论我用 SessionMan 启动 Claude、Codex、AGY 或 Pi，还是通过 SessionMan 继续这些 Agent 的会话，
+      都能用同一份配置让 Agent 发现并调用该服务的测试工具，并看到该工具实际返回的结果。
+      切换 Agent 时，我无需改写这份配置、补充专属参数或额外设置该 Agent。
+      以各 Agent 的实际工具调用及其结果为准。所有 Agent 在上述操作中都满足才判 PASS，否则判 FAIL。

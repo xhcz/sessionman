@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	transcript "github.com/xhcz/sessionman/protocol/transcript"
 	"github.com/xhcz/sessionman/internal/agentparams"
 	"github.com/xhcz/sessionman/internal/codexrpc"
 	"github.com/xhcz/sessionman/internal/headless"
@@ -28,7 +29,6 @@ import (
 	"github.com/xhcz/sessionman/internal/nativedirs"
 	"github.com/xhcz/sessionman/internal/runtime"
 	"github.com/xhcz/sessionman/internal/sessions"
-	transcript "github.com/xhcz/sessionman/protocol/transcript"
 )
 
 const (

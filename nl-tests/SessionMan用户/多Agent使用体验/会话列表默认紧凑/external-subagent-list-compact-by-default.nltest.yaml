@@ -1,0 +1,18 @@
+version: "1"
+
+defaults:
+  agent: pi
+  model: deepseek/deepseek-flash
+  isolation: readonly
+  timeout: 5m
+
+tests:
+  - id: external-subagent-list-compact-by-default
+    title: 查看外部子代理会话列表时能快速辨认会话和状态
+    box: blackbox
+    spec: |
+      作为 SessionMan 用户，我有多个外部子代理会话，其中至少一个已产生很长的报告，另一个仍在运行。
+      我用默认参数调用 `ListExternalSubagentSessions`，能从每条简短的记录辨认会话及其当前状态。
+      已有报告越长，默认列表仍保持简洁；列表里不会出现报告全文、历史消息正文或重复的操作提示。
+      我选择其中一条会话后，可以按需另行查看该会话的完整报告。
+      以默认列表和按需查看报告的实际结果为准。上述体验都满足才判 PASS，否则判 FAIL。

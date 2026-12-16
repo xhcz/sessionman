@@ -3,11 +3,13 @@ package codexrpc
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/xhcz/sessionman/internal/headless"
@@ -158,4 +160,100 @@ for line in sys.stdin:
 	}
 	mu.Unlock()
 	_ = json.RawMessage(nil)
+}
+
+func TestCancelBeforeTurnIDInterruptsOnce(t *testing.T) {
+	for _, source := range []string{"notification", "response"} {
+		t.Run(source, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				requests, stdin := io.Pipe()
+				stdout, responses := io.Pipe()
+				defer requests.Close()
+				defer stdin.Close()
+				defer stdout.Close()
+				defer responses.Close()
+				client := New(runtime.NewPipeStream(stdin, stdout, nil, nil, nil), Options{}, headless.Handlers{})
+				client.SetActiveThread("test-thread")
+				decoder := json.NewDecoder(requests)
+				encoder := json.NewEncoder(responses)
+				read := func(method string) (int, map[string]string) {
+					t.Helper()
+					var req struct {
+						ID     int
+						Method string
+						Params map[string]json.RawMessage
+					}
+					if err := decoder.Decode(&req); err != nil || req.Method != method {
+						t.Fatalf("request = %+v, %v; want %s", req, err, method)
+					}
+					params := map[string]string{}
+					for _, key := range []string{"threadId", "turnId"} {
+						var value string
+						_ = json.Unmarshal(req.Params[key], &value)
+						params[key] = value
+					}
+					return req.ID, params
+				}
+				send := func(msg any) {
+					t.Helper()
+					if err := encoder.Encode(msg); err != nil {
+						t.Fatal(err)
+					}
+				}
+				respondStarted := func(id int, turnID string) {
+					send(map[string]any{"id": id, "result": map[string]any{"turn": map[string]string{"id": turnID}}})
+				}
+				notify := func(method, turnID, status string) {
+					send(map[string]any{"method": method, "params": map[string]any{
+						"threadId": "test-thread", "turn": map[string]string{"id": turnID, "status": status},
+					}})
+				}
+				type result struct {
+					headless.TurnResult
+					err error
+				}
+				run := func() <-chan result {
+					done := make(chan result, 1)
+					go func() {
+						out, err := client.Turn(t.Context(), "test", nil)
+						done <- result{out, err}
+					}()
+					return done
+				}
+				first := run()
+				startID, _ := read("turn/start")
+				if err := client.Cancel(); err != nil {
+					t.Fatal(err)
+				}
+				if source == "notification" {
+					notify("turn/started", "first", "inProgress")
+				} else {
+					respondStarted(startID, "first")
+				}
+				interruptID, params := read("turn/interrupt")
+				if params["threadId"] != "test-thread" || params["turnId"] != "first" {
+					t.Fatalf("interrupt params: %v", params)
+				}
+				if source == "notification" {
+					respondStarted(startID, "first")
+				} else {
+					notify("turn/started", "first", "inProgress")
+				}
+				send(map[string]any{"id": interruptID, "result": map[string]any{}})
+				notify("turn/completed", "first", "interrupted")
+				if got := <-first; got.err != nil || !got.Cancelled {
+					t.Fatalf("first turn = %+v", got)
+				}
+
+				second := run()
+				secondID, _ := read("turn/start")
+				respondStarted(secondID, "second")
+				notify("turn/started", "second", "inProgress")
+				notify("turn/completed", "second", "completed")
+				if got := <-second; got.err != nil || !got.Completed {
+					t.Fatalf("second turn = %+v", got)
+				}
+			})
+		})
+	}
 }

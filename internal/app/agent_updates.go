@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+
 	"github.com/xhcz/sessionman/internal/agentupdate"
 	"github.com/xhcz/sessionman/internal/clibin"
 	"github.com/xhcz/sessionman/internal/runtime"
@@ -43,7 +44,12 @@ func (a App) agentUpdates(ctx context.Context, args []string, update bool) error
 }
 
 func (a App) agentPath(ctx context.Context, binary string) (string, error) {
-	candidate, err := clibin.Resolve(ctx, binary, "", func(path, output string, err error) {
+	candidate, err := a.resolveAgent(ctx, binary)
+	return candidate.Path, err
+}
+
+func (a App) resolveAgent(ctx context.Context, binary string) (clibin.Candidate, error) {
+	return clibin.Resolve(ctx, binary, "", func(path, output string, err error) {
 		if !a.debug {
 			return
 		}
@@ -54,5 +60,4 @@ func (a App) agentPath(ctx context.Context, binary string) (string, error) {
 		encoded, _ := json.Marshal(entry)
 		fmt.Fprintln(a.Stderr, string(encoded))
 	})
-	return candidate.Path, err
 }

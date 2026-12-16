@@ -130,7 +130,7 @@ Exact inputs, limits, and acceptance evidence: [docs/subagents.md](docs/subagent
 ```text
 ~/.agents/skills/<name>/SKILL.md        shared user skills (projected on takeover)
 <C>/skills/<name>/SKILL.md              unified skills under --config-dir / SM_CONFIG_DIR
-<C>/mcp_config.json                     unified MCP servers (claude · codex · agy)
+<C>/mcp_config.json                     unified MCP servers (claude · codex · pi · agy)
 <C>/hooks.json                          portable hooks (claude · codex · pi · agy)
 ~/.sessionman/presets/<name>/PRESET.md  sm · the ExternalSubagent tools above
 ```
@@ -138,7 +138,7 @@ Exact inputs, limits, and acceptance evidence: [docs/subagents.md](docs/subagent
 When `--config-dir <C>` (`SM_CONFIG_DIR`) is set — or when a subagent runs with `unified_config` enabled (the default, using `~/.sessionman/config` when `SM_CONFIG_DIR` is unset) — SessionMan composes an isolated shadow root per agent without polluting your native `~/.claude`, `~/.codex`, `~/.pi`, or `~/.gemini` directories:
 
 - **Skills**: `~/.agents/skills/*` and `<C>/skills/*` are uniformly symlinked into each agent's managed `skills/` directory (`claude`, `codex`, `pi`, `agy`), with agent-specific `<C>/<agent>/skills/*` taking precedence on name collisions.
-- **MCP**: `<C>/mcp_config.json` (`mcpServers`) is mounted into `claude` (via a generated `--mcp-config`), `codex` (merged into shadow `config.toml`), and `agy` (merged into shadow `mcp_config.json`), preserving agent-specific overrides.
+- **MCP**. Define stdio servers under `mcpServers` in `<C>/mcp_config.json`. SessionMan combines them with Claude’s `--mcp-config`, projects them into Codex and AGY’s managed configuration, and loads them via Pi’s MCP extension. Set `SM_DISABLE_BUILTIN_MCP=1` to omit SessionMan’s automatic MCP mount. A configured server named `sessionman` can replace the built-in server.
 - **Hooks**: `<C>/hooks.json` is compiled into each agent's isolated/shadow root.
 
 ```console
@@ -209,7 +209,7 @@ Run `sm update` to immediately check for and install the latest stable release, 
 | DeepSeek Harness | — | — | yes | — |
 | Pi | yes | yes | yes | yes |
 
-Antigravity CLI 1.5.8 supports native SQLite sessions, model discovery, presets and ACP ExternalSubagents. `sm session continue agy` places `--append-system-prompt` in a `<system-prompt>` text block before the original user text in the same message. `sm agent exec agy` rejects `--append-system-prompt`. Both commands reject temporary `--mcp-config`. ACP supports session-scoped MCP. Provider effort is unverified. Its owned plugin is also discovered by plain `agy`, whose MCP bridge requires launching through `sm` to bind the workspace. See [agy acceptance and boundaries](docs/agy-acceptance.md).
+Antigravity CLI 1.5.8 supports native SQLite sessions, model discovery, presets and ACP ExternalSubagents. `sm session continue agy` places `--append-system-prompt` in a `<system-prompt>` text block before the original user text in the same message. `sm agent exec agy` rejects `--append-system-prompt`. Run and exec mount temporary `--mcp-config` entries in a launch-specific shadow. ACP passes the effective MCP configuration in its session parameters, including native servers in minimum mode. Provider effort is unverified. See [agy acceptance and boundaries](docs/agy-acceptance.md).
 
 DeepSeek Harness has no verified session source, so it is not a session or resume target. SessionMan can still install, authenticate, and launch it. DeepSeek Harness is not part of the actively developed skill and hook integrations.
 Codex transcript import resolves its provider through app-server configuration
@@ -241,7 +241,7 @@ sm version
 
 `--json` and `--yaml` apply to SessionMan-owned data and dry-run plans; native install, login, launch, and resume keep their own interactive output.
 
-On macOS and Linux, `agent updates` checks stable releases for Claude, Codex, Pi and AGY; `agent update` stages and verifies only the selected installed CLI before activating it. Set `SM_CLI_INSTALL_ROOT` for subsequent SessionMan commands to use the same managed directory. With this directory set, Codex selects the highest verified stable version in that directory or `PATH`; without it, SessionMan keeps normal `PATH` selection. Windows reports managed updates as unsupported.
+On macOS, Linux, and Windows, `agent updates` checks stable releases for Claude, Codex, Pi and AGY; `agent update` stages and verifies only the selected installed CLI before activating it. Set `SM_CLI_INSTALL_ROOT` for subsequent SessionMan commands to use the same managed directory. With this directory set, Codex selects the highest verified stable version in that directory or `PATH`; without it, SessionMan keeps normal `PATH` selection.
 
 ```console
 sm status                            # readiness, account, and available models per agent

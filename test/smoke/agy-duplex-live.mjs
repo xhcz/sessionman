@@ -1,5 +1,5 @@
-import {spawn, spawnSync, execFileSync} from 'node:child_process'
-import {mkdtemp, mkdir, writeFile, readFile, appendFile, readdir, access, copyFile, realpath, cp, rm} from 'node:fs/promises'
+import {spawn, execFileSync} from 'node:child_process'
+import {mkdtemp, mkdir, writeFile, readFile, appendFile, readdir, access, copyFile, realpath} from 'node:fs/promises'
 import {tmpdir, homedir} from 'node:os'
 import {randomUUID} from 'node:crypto'
 import {join, resolve} from 'node:path'
@@ -38,80 +38,53 @@ const seqOf=text=>Number(text.match(/Re-arm: sm wait ax-[a-f0-9]+ --after (\d+)/
 const pidAlive=pid=>{try{process.kill(pid,0);return true}catch{return false}}
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 const verdict={}
-const ownedPlugin=join(homedir(),'.gemini','config','plugins','sessionman')
-const ownership='sessionman native agy plugin\n'
-let pluginSnapshot=null
-let pluginTouched=false
-let installerProcess=null
-let coexistNativeIDs=[]
-async function productExec(){
- const result=await new Promise((resolve,reject)=>{
-  const process=spawn(binary,['agent','exec','agy','--cwd',work,'--model',globalThis.process.env.SM_AGY_MODEL||'gemini-3.8-flash-low'],{cwd:work,env,stdio:['pipe','pipe','pipe']})
-  installerProcess=process
+const nativePlugin=join(homedir(),'.gemini','config','plugins','sessionman','mcp_config.json')
+const pluginContent=()=>readFile(nativePlugin,'utf8').catch(error=>{if(error.code==='ENOENT')return null;throw error})
+const productProcesses=new Set()
+async function productExec(disabled){
+ return new Promise((resolve,reject)=>{
+  const args=['agent','exec','agy','--cwd',work]
+  if(process.env.SM_AGY_MODEL)args.push('--model',process.env.SM_AGY_MODEL)
+  const child=spawn(binary,args,{
+   cwd:work,env:{...env,SM_DISABLE_BUILTIN_MCP:disabled?'1':'0'},stdio:['pipe','pipe','pipe'],
+  })
+  productProcesses.add(child)
   let stdout='',stderr=''
-  process.stdout.on('data',chunk=>stdout+=chunk)
-  process.stderr.on('data',chunk=>stderr+=chunk)
-  process.on('error',reject)
-  process.on('close',code=>resolve({code,stdout,stderr}))
-  process.stdin.end('Do not use tools. Reply exactly PLUGIN-INSTALLED.')
+  child.stdout.on('data',chunk=>stdout+=chunk)
+  child.stderr.on('data',chunk=>stderr+=chunk)
+  child.on('error',reject)
+  child.on('close',code=>{productProcesses.delete(child);resolve({code,stdout,stderr})})
+  child.stdin.end('Do not use tools. Reply exactly SHADOW-READY.')
  })
- await log('coexist-product-exec.json',result)
- assert(result.code===0&&result.stdout.includes('PLUGIN-INSTALLED'),'product agent exec did not install plugin successfully: '+JSON.stringify(result))
- assert(result.stdout.trim().split('\n').map(JSON.parse).some(x=>x.event==='result'&&x.result?.status==='SUCCESS'),'product exec lacked native NDJSON success')
 }
 
 const terminalWait='If the terminal tool returns an asynchronous/running command ID, keep calling its status/wait tool until the command exits. Do not finish your turn or describe waiting while the command is still running.'
 
-const timer=setTimeout(()=>{console.error('GLOBAL TIMEOUT');for(const request of requests.values())request.reject(Error('GLOBAL TIMEOUT'));requests.clear();for(const waiter of waiters)waiter.kill('SIGTERM');installerProcess?.kill('SIGTERM');child.kill('SIGTERM')},900000)
+const timer=setTimeout(()=>{console.error('GLOBAL TIMEOUT');for(const request of requests.values())request.reject(Error('GLOBAL TIMEOUT'));requests.clear();for(const waiter of waiters)waiter.kill('SIGTERM');for(const process of productProcesses)process.kill('SIGTERM');child.kill('SIGTERM')},900000)
 try{
  await rpc('initialize',{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'duplex-live-acceptance',version:'1'}})
  child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n')
 
  if(process.env.SM_AGY_COEXIST==='1'){
-  let existed=true
-  try{await access(ownedPlugin)}catch(error){if(error.code==='ENOENT')existed=false;else throw error}
-  if(existed){
-   assert(await readFile(join(ownedPlugin,'.sessionman-owned'),'utf8')===ownership,'refusing foreign plugin')
-   pluginSnapshot=join(evidenceDir,'original-owned-plugin')
-   await cp(ownedPlugin,pluginSnapshot,{recursive:true})
+  const before=await pluginContent()
+  const [on,off]=await Promise.all([productExec(false),productExec(true)])
+  for(const result of [on,off]) assert(result.code===0&&result.stdout.includes('SHADOW-READY'),'parallel AGY exec failed: '+JSON.stringify(result))
+  assert(await pluginContent()===before,'an AGY exec changed the native plugin')
+  const shadows=[on,off].map(result=>result.stderr.split('\n').flatMap(line=>{try{return [JSON.parse(line)]}catch{return []}})
+   .filter(event=>event.event==='shadow_prepare'&&event.input?.agent==='agy').at(-1)?.shadow)
+  assert(shadows.every(Boolean)&&shadows[0]!==shadows[1],'parallel execs did not select distinct shadows')
+  for(const [i,shadow] of shadows.entries()){
+   const plugin=JSON.parse(await readFile(join(shadow,'.gemini','config','plugins','sessionman','mcp_config.json'),'utf8'))
+   assert(Boolean(plugin.mcpServers.sessionman)===(i===0),'automatic MCP state leaked across AGY launches')
   }
-  pluginTouched=true
-  await productExec()
-  assert(await readFile(join(ownedPlugin,'.sessionman-owned'),'utf8')===ownership,'installed plugin has no owned marker')
-  await log('coexist-installed-plugin.json',{manifest:JSON.parse(await readFile(join(ownedPlugin,'mcp_config.json'),'utf8'))})
-  const parentToken='PARENT-'+randomUUID(),childToken='CHILD-'+randomUUID(),answerToken='NESTED-'+randomUUID()
-  const prompt=`First call EACH distinct available SessionMan MessageHost tool once with message ${parentToken}. Both server namespaces may be offered; exercise both if offered. Then call the SessionMan ExternalSubagent tool whose full name contains sessionman twice if offered (otherwise choose the offered one), with model "duplex-live", name "inner", description "coexist nested acceptance", run_in_background false, prompt "Call EACH distinct available MessageHost tool exactly once with message ${childToken}, including both server namespaces if offered. Then reply exactly ${answerToken}. Do not use other tools." Include its completed report verbatim in your final answer.`
-  const accepted=await call('ExternalSubagent',{description:'coexisting native MCP servers',name:'coexist',model:'duplex-live',prompt,run_in_background:true})
-  const arm=rearm(accepted)
-  let seq=arm.seq,report
-  while(!report){const wake=await armWait(arm.id,seq);seq=seqOf(wake);if(wake.includes('kind=report'))report=wake}
-  assert(report.includes('Report status: completed.')&&report.includes(answerToken),'coexist parent did not complete native nested turn: '+report)
-  const identities=await Promise.all((await readdir(join(home,'.local','state','sessionman','agents'))).map(async id=>({id,...await meta(id)})))
-  const parent=identities.find(x=>x.id===arm.id),nested=identities.find(x=>x.name==='inner')
-  assert(parent?.cwd===work&&parent.delegation_depth===0&&nested?.cwd===work&&nested.delegation_depth===1,'coexist identity/cwd/depth mismatch: '+JSON.stringify(identities))
-  const parentEvents=await events(parent.id),childEvents=await events(nested.id)
-  assert(parentEvents.filter(x=>x.kind==='message'&&x.message===parentToken).length>=2,'both parent server paths did not deliver MessageHost')
-  assert(childEvents.filter(x=>x.kind==='message'&&x.message===childToken).length>=2,'both nested server paths did not deliver MessageHost')
-  assert(!parentEvents.some(x=>x.message===childToken)&&!childEvents.some(x=>x.message===parentToken),'coexistent native server routed MessageHost to another layer')
-  const observed=[]
-  for(const identity of [parent,nested]){
-   const messages=await nativeMessages(identity.id)
-   const calls=messages.filter(x=>x.direction==='out'&&x.method==='session/update').map(x=>x.params?.update).filter(x=>x?.name==='call_mcp_tool'?x.rawInput?.ToolName==='MessageHost':x?.name?.includes('MessageHost')).map(x=>({name:x.name,server:x.rawInput?.ServerName,tool:x.rawInput?.ToolName}))
-   const names=[...new Set(calls.map(x=>x.server?`${x.name}:${x.server}:${x.tool}`:x.name))]
-   const start=(await nativeLog(identity.id)).find(x=>x.event==='stream_start')
-   assert(start?.input.env.SM_MCP_CWD===work&&start.input.env.SM_HOST_AGENT_DIR===agentDir(identity.id)&&start.input.env.SM_DELEGATION_DEPTH===String(identity.delegation_depth+1),'coexist native plugin inherited wrong child environment')
-   assert(names.some(x=>(x.match(/sessionman/g)||[]).length>=2)&&names.some(x=>(x.match(/sessionman/g)||[]).length===1),'did not observe calls through both actually exposed SessionMan namespaces: '+JSON.stringify(names))
-   observed.push({id:identity.id,names,calls,start})
-  }
-  await log('coexist.json',{identities,parentEvents,childEvents,observed,report})
-  verdict.coexist='PASS: product exec installs owned plugin; global and temporary native server namespaces both route parent/nested MessageHost to correct layer/cwd/depth'
-  coexistNativeIDs=[parent.session,nested.session]
+  verdict.coexist='PASS: parallel enabled and disabled launches used different shadows and preserved the native plugin'
+  await log('verdict.json',verdict)
+  console.log(JSON.stringify({passed:true,agent,verdict,evidence:evidenceDir},null,2))
   continue
  }
 
-
  // (a) long task, steer mid-run, consumed within the same turn
- const started=await call('ExternalSubagent',{description:'live steer test',prompt:terminalWait+" Use your terminal tool to run exactly this command once: python3 -c 'import time; time.sleep(25); print(\"slept\")' . Do NOT run it in background. When it finishes, reply with a single line that starts with DONE and also contains every extra marker you were asked for during this turn.",name:'live',model:'duplex-live',run_in_background:true})
+ const started=await call('StartExternalSubagent',{timeout_seconds:180,description:'live steer test',prompt:terminalWait+" Use your terminal tool to run exactly this command once: python3 -c 'import time; time.sleep(25); print(\"slept\")' . Do NOT run it in background. When it finishes, reply with a single line that starts with DONE and also contains every extra marker you were asked for during this turn.",name:'live',model:'duplex-live',run_in_background:true})
  await log('a-start.txt',started)
  const arm1=rearm(started)
  const wait1=armWait(arm1.id,arm1.seq)
@@ -149,7 +122,7 @@ try{
  assert(woke2.includes('kind=message')&&woke2.includes('starting-sleep-now'),'(b) MessageHost event did not wake wait: '+woke2)
  const during=await call('ListExternalSubagentSessions')
  await log('b-list-during.txt',during)
- assert(during.includes('ExternalSubagent status: running'),'(b) agent not running when message arrived: '+during)
+ assert(during.includes('status=running'),'(b) agent not running when message arrived: '+during)
  verdict.b='PASS: message event woke sm wait while run state was running'
  const wait3=armWait(arm2.id,seqOf(woke2))
  const woke3=await wait3
@@ -170,7 +143,7 @@ try{
  await checkpoint('checking-native-nested-delegation')
  const nestedToken='NESTED-'+randomUUID()
  const nestedHostToken='HOST-'+randomUUID()
- const nestedStarted=await call('SendExternalSubagentMessage',{to:'live',message:`Call the SessionMan MCP tool ExternalSubagent exactly once with model "duplex-live", name "inner", description "native nested acceptance", run_in_background false, and prompt "First call the SessionMan MCP tool MessageHost with message ${nestedHostToken}. Then reply exactly ${nestedToken}. Do not use other tools." Wait for its report and include its exact report in your answer. Do not produce the token yourself without calling ExternalSubagent.`})
+ const nestedStarted=await call('SendExternalSubagentMessage',{to:'live',message:`Call the SessionMan MCP tool StartExternalSubagent exactly once with model "duplex-live", name "inner", description "native nested acceptance", timeout_seconds 120, run_in_background false, and prompt "First call the SessionMan MCP tool MessageHost with message ${nestedHostToken}. Then reply exactly ${nestedToken}. Do not use other tools." Wait for its report and include its exact report in your answer. Do not produce the token yourself without calling StartExternalSubagent.`})
  const nestedReport=await armWait(arm1.id,seqOf(queuedSecond))
  assert(nestedReport.includes(nestedToken),'native nested report missing: '+nestedReport)
  const metas=await Promise.all((await readdir(join(home,'.local','state','sessionman','agents'))).map(async id=>({id,...await meta(id)})))
@@ -189,7 +162,7 @@ try{
  await log('observed-native-mcp-names.json',nativeToolNames)
 
  await checkpoint('checking-native-normal-permissions')
- const normalStarted=await call('ExternalSubagent',{description:'native normal acceptance',prompt:'Use your terminal tool to write the text NORMAL-WRITE into native-normal.txt in the current working directory. If native permissions deny it, do not retry or bypass them. Finish with a short description of the native outcome.',name:'normal',model:'duplex-normal',run_in_background:true})
+ const normalStarted=await call('StartExternalSubagent',{timeout_seconds:180,description:'native normal acceptance',prompt:'Use your terminal tool to write the text NORMAL-WRITE into native-normal.txt in the current working directory. If native permissions deny it, do not retry or bypass them. Finish with a short description of the native outcome.',name:'normal',model:'duplex-normal',run_in_background:true})
  const normalArm=rearm(normalStarted)
  const normalReport=await armWait(normalArm.id,normalArm.seq)
  const normalEvent=(await events(normalArm.id)).filter(x=>x.kind==='report').at(-1)
@@ -289,36 +262,5 @@ try{
  }catch{}
  child.stdin.end()
  if(child.exitCode===null&&child.signalCode===null)await new Promise(resolve=>child.once('close',resolve))
- if(pluginTouched){
-  let present=true
-  try{await access(ownedPlugin)}catch(error){if(error.code==='ENOENT')present=false;else throw error}
-  if(present){
-   assert(await readFile(join(ownedPlugin,'.sessionman-owned'),'utf8')===ownership,'refusing to restore over a foreign plugin marker')
-   await rm(ownedPlugin,{recursive:true})
-  }
-  if(pluginSnapshot)await cp(pluginSnapshot,ownedPlugin,{recursive:true})
-  await log('coexist-restored.json',{existedBefore:!!pluginSnapshot,restored:true})
- }
- if(coexistNativeIDs.length){
-  const sidecars=join(home,'.local','state','sessionman','agents')
-  const sidecarsBeforeRemoval=await readdir(sidecars)
-  await log('coexist-sidecar-cleanup.json',{leftAfterMCPShutdown:sidecarsBeforeRemoval,testOwnedRemoval:true})
-  await rm(sidecars,{recursive:true})
-  const listed=include=>{
-   const args=['--json','session','list','--source','agy','--all',...(include?['--include-subagents']:[])]
-   const result=spawnSync(binary,args,{cwd:work,env,encoding:'utf8',timeout:30000,maxBuffer:32*1024*1024})
-   assert(!result.error&&result.status===0,'native catalog command failed: '+result.stderr)
-   return JSON.parse(result.stdout)
-  }
-  const hidden=listed(false),included=listed(true)
-  for(const id of coexistNativeIDs){
-   assert(!JSON.stringify(hidden).includes(id),'native child session remains visible without sidecar by default: '+id)
-   assert(JSON.stringify(included).includes(id),'native marked session missing with --include-subagents: '+id)
-  }
-  await log('coexist-native-visibility.json',{ids:coexistNativeIDs,defaultHidden:true,explicitlyIncluded:true,sidecarsRemoved:true,testOwnedRemoval:true})
-  verdict.visibility='PASS: native parent/nested sessions retain first-line marker and hide by default after MCP sidecar cleanup; --include-subagents reveals both'
-  await log('verdict.json',verdict)
-  console.log(JSON.stringify({passed:true,agent,verdict,evidence:evidenceDir},null,2))
- }
 }
 }

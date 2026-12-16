@@ -3,6 +3,8 @@ package agentparams
 import (
 	"fmt"
 	"strings"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 // CodexFileAuthArgs pins Codex to file credentials (auth.json): sm relocates
@@ -33,13 +35,17 @@ func buildCodex(t Transport, r Request) (Plan, error) {
 	if t != Exec && r.UserConfig != nil && !*r.UserConfig {
 		return unsupported("codex", t, "user_config=false")
 	}
+	mcp, err := codexEffectiveMCP(r)
+	if err != nil {
+		return Plan{}, err
+	}
 	if t == AppServer {
 		config := map[string]any{}
 		if r.Effort != "" {
 			config["model_reasoning_effort"] = r.Effort
 		}
-		if len(r.MCP.Servers) > 0 {
-			config["mcp_servers"] = CodexMCPConfig(r.MCP)
+		if len(mcp.Servers) > 0 {
+			config["mcp_servers"] = CodexMCPConfig(mcp)
 		}
 		if r.Minimum {
 			config["web_search"] = "disabled"
@@ -96,11 +102,7 @@ func buildCodex(t Transport, r Request) (Plan, error) {
 			args = append(args, "-c", fmt.Sprintf("features.%s=false", feature))
 		}
 	}
-	mcp, err := codexMCPArgs(r.MCP)
-	if err != nil {
-		return Plan{}, err
-	}
-	args = append(args, mcp...)
+	args = append(args, codexMCPArgs(mcp)...)
 	if r.Model != "" {
 		args = append(args, "--model", r.Model)
 	}
@@ -135,4 +137,66 @@ func CodexConfigArgs(r Request) ([]string, error) {
 		}
 	}
 	return args, nil
+}
+
+// codexEffectiveMCP omits a built-in entry before native overrides are applied.
+// Explicit entries retain the conflict boundary because a partial merge would
+// silently mix credentials or arguments from different server definitions.
+func codexEffectiveMCP(r Request) (MCPConfig, error) {
+	if len(r.MCP.Servers) == 0 {
+		return r.MCP, nil
+	}
+	mcp := MergeMCP(r.MCP)
+	for i := 0; i < len(r.Flags); i++ {
+		arg := r.Flags[i]
+		if arg == "--" {
+			break
+		}
+		flag, value, inline := strings.Cut(arg, "=")
+		switch {
+		case flag == "-c" || flag == "--config":
+			if !inline {
+				if i+1 == len(r.Flags) || r.Flags[i+1] == "--" {
+					return MCPConfig{}, fmt.Errorf("%s requires a value", flag)
+				}
+				i++
+				value = r.Flags[i]
+			}
+		case strings.HasPrefix(arg, "-c") && !strings.HasPrefix(arg, "--"):
+			value = strings.TrimPrefix(arg, "-c")
+		default:
+			continue
+		}
+		key, _, ok := strings.Cut(value, "=")
+		if !ok {
+			continue
+		}
+		var config map[string]any
+		if toml.Unmarshal([]byte(key+"=true"), &config) != nil {
+			continue
+		}
+		servers, ok := config["mcp_servers"]
+		if !ok {
+			continue
+		}
+		names, scoped := servers.(map[string]any)
+		if !scoped {
+			// A whole table override names its entries in the value.
+			// Parse that table when present so unrelated entries stay mounted.
+			config = nil
+			if toml.Unmarshal([]byte(value), &config) == nil {
+				names, scoped = config["mcp_servers"].(map[string]any)
+			}
+		}
+		for _, name := range serverNames(mcp) {
+			if _, overlaps := names[name]; scoped && !overlaps {
+				continue
+			}
+			if !mcp.Servers[name].Builtin {
+				return MCPConfig{}, fmt.Errorf("Codex native MCP override conflicts with explicit --mcp-config server %q", name)
+			}
+			delete(mcp.Servers, name)
+		}
+	}
+	return mcp, nil
 }

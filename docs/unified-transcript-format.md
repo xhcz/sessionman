@@ -1,16 +1,10 @@
 # Unified Transcript Format
 
-The unified transcript format is owned by the shared protocol repository:
+SessionMan maintains the unified transcript format under [`protocol/`](../protocol/).
 
-https://sessionman/protocol/transcript
-
-- Spec: `docs/unified-transcript-format.md`
-- Normative schema: `schema/unified-transcript.schema.json`
-- Go implementation (used by sessionman): `github.com/xhcz/sessionman/protocol/transcript`
-
-sessionman imports the protocol types and defines no transcript message shapes of
-its own. Format changes land in sessionman-protocol first, then sessionman upgrades
-its pinned module version.
+- [Specification](../protocol/spec/docs/unified-transcript-format.md)
+- [Normative schema](../protocol/spec/schema/unified-transcript.schema.json)
+- [Go implementation](../protocol/transcript)
 
 ## Antigravity CLI native storage
 

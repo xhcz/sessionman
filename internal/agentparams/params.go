@@ -34,6 +34,7 @@ type Request struct {
 	Cwd, Model, Effort, Mode, Session, SystemPrompt string
 	UserConfig                                      *bool
 	Minimum                                         bool
+	PiTrackSession                                  bool
 	Flags                                           []string
 	MCP                                             MCPConfig
 }
@@ -65,7 +66,9 @@ func HeadlessTransport(agent string) (Transport, bool) {
 }
 
 type Plan struct {
+	ClaudeMCP    []byte
 	Executable   string
+	Env          map[string]string
 	Args         []string
 	Params       map[string]any
 	Session      string
@@ -139,7 +142,7 @@ func Validate(agent string, r Request) error {
 		return fmt.Errorf("effort %q is not supported for %s", r.Effort, agent)
 	}
 	for name, server := range r.MCP.Servers {
-		if name == "" || server.Command == "" {
+		if name == "" || (server.Command == "" && (agent != "agy" || server.URL == "")) {
 			return fmt.Errorf("MCP server %q requires a name and command", name)
 		}
 	}
@@ -179,7 +182,7 @@ func requireUUID(agent, session string) error {
 }
 
 func checkConflicts(agent string, r Request) error {
-	active := map[string]bool{"model": r.Model != "", "effort": r.Effort != "", "mode": r.Mode != "", "session": r.Session != "", "system prompt": r.SystemPrompt != "", "user config": r.UserConfig != nil, "minimum": r.Minimum, "MCP": len(r.MCP.Servers) > 0}
+	active := map[string]bool{"model": r.Model != "", "effort": r.Effort != "", "mode": r.Mode != "", "session": r.Session != "", "system prompt": r.SystemPrompt != "", "user config": r.UserConfig != nil, "minimum": r.Minimum}
 	aliases := map[string]string{"--model": "model"}
 	modeFlags := map[string]bool{}
 	switch agent {
@@ -192,8 +195,6 @@ func checkConflicts(agent string, r Request) error {
 		aliases["--system-prompt"] = "system prompt"
 		aliases["--setting-sources"] = "user config"
 		aliases["--tools"] = "minimum"
-		aliases["--mcp-config"] = "MCP"
-		aliases["--strict-mcp-config"] = "MCP"
 		modeFlags["--dangerously-skip-permissions"] = true
 		modeFlags["--approval-mode"] = true
 		modeFlags["--permission-mode"] = true
@@ -285,12 +286,6 @@ func configConflict(raw string, r Request) string {
 	case "web_search":
 		if r.Minimum {
 			return "minimum"
-		}
-	}
-	if strings.HasPrefix(key, "mcp_servers.") {
-		name := strings.Split(strings.TrimPrefix(key, "mcp_servers."), ".")[0]
-		if _, ok := r.MCP.Servers[name]; ok {
-			return "MCP"
 		}
 	}
 	return ""

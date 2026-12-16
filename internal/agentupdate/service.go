@@ -63,17 +63,9 @@ func (s Service) defaults() Service {
 	}
 	if s.Detect == nil {
 		s.Detect = func(ctx context.Context, agent, root string) (Installed, error) {
-			ctx, cancel := context.WithTimeout(ctx, clibin.DiscoveryTimeout)
-			defer cancel()
 			candidate, err := clibin.Resolve(ctx, agent, root, s.probeLog)
-			if errors.Is(err, os.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
+			if candidate.Path == "" && (errors.Is(err, os.ErrNotExist) || errors.Is(err, exec.ErrNotFound)) {
 				return Installed{}, nil
-			}
-			if err != nil {
-				return Installed{}, err
-			}
-			if candidate.Version == "" {
-				candidate.Version, err = s.Probe(ctx, candidate.Path)
 			}
 			return Installed{candidate.Path, candidate.Version}, err
 		}
@@ -95,7 +87,7 @@ func (s Service) Check(ctx context.Context, agent string) Report {
 
 func (s Service) check(ctx context.Context, agent string) (Report, Release) {
 	r := Report{Agent: agent, Status: "unknown"}
-	if !updatesSupported || !supported(agent) {
+	if !supported(agent) {
 		r.Status = "unsupported"
 		return r, Release{}
 	}
@@ -143,10 +135,13 @@ func (s Service) Update(ctx context.Context, agent string) (Report, error) {
 		report.Error = runtime.RedactSecrets(err.Error())
 		return report, errors.New(report.Error)
 	}
-	if !updatesSupported || !supported(agent) {
+	if !supported(agent) {
 		report.Status = "unsupported"
 		report.Error = "agent updates are not supported"
 		return report, errors.New(report.Error)
+	}
+	if s.InstallRoot == "" && agent == "pi" {
+		s.InstallRoot = clibin.UserInstallRoot()
 	}
 	if s.InstallRoot == "" {
 		return fail(errors.New("--install-root or SM_CLI_INSTALL_ROOT is required"))
@@ -166,46 +161,56 @@ func (s Service) Update(ctx context.Context, agent string) (Report, error) {
 			}
 			return fmt.Errorf("cannot update %s: %s", agent, report.Status)
 		}
-		parent := filepath.Join(s.InstallRoot, "versions", agent)
-		if err := os.MkdirAll(parent, 0700); err != nil {
-			return err
+		return s.deploy(ctx, agent, release, &report, false)
+	})
+	if err != nil {
+		return fail(err)
+	}
+	return report, nil
+}
+
+func (s Service) deploy(ctx context.Context, agent string, release Release, report *Report, install bool) error {
+	parent := filepath.Join(s.InstallRoot, "versions", agent)
+	if err := os.MkdirAll(parent, 0700); err != nil {
+		return err
+	}
+	stage, err := os.MkdirTemp(parent, ".stage-")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if stage != "" {
+			_ = os.RemoveAll(stage)
 		}
-		stage, err := os.MkdirTemp(parent, ".stage-")
-		if err != nil {
-			return err
-		}
-		defer func() {
-			if stage != "" {
-				_ = os.RemoveAll(stage)
-			}
-		}()
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		defer cancel()
-		executable, err := s.Stage(ctx, agent, release, stage)
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(stage, executable)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
-			return errors.New("installer returned an executable outside staging directory")
-		}
-		if !slices.Contains(clibin.ManagedExecutables(agent), rel) {
-			return fmt.Errorf("installer returned executable %s that the managed CLI path does not resolve", rel)
-		}
-		actual, err := s.Probe(ctx, executable)
-		if err != nil {
-			return err
-		}
-		cmp, err := clibin.CompareVersions(actual, release.Version)
-		if err != nil {
-			return err
-		}
-		if cmp != 0 {
-			return fmt.Errorf("staged CLI version %q does not match requested %s", actual, release.Version)
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
+	}()
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	executable, err := s.Stage(ctx, agent, release, stage)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(stage, executable)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+		return errors.New("installer returned an executable outside staging directory")
+	}
+	if !slices.Contains(clibin.ManagedExecutables(agent), rel) {
+		return fmt.Errorf("installer returned executable %s that the managed CLI path does not resolve", rel)
+	}
+	actual, err := s.Probe(ctx, executable)
+	if err != nil {
+		return err
+	}
+	cmp, err := clibin.CompareVersions(actual, release.Version)
+	if err != nil {
+		return err
+	}
+	if cmp != 0 {
+		return fmt.Errorf("staged CLI version %q does not match requested %s", actual, release.Version)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !install {
 		current, err := s.Detect(ctx, agent, s.InstallRoot)
 		if err != nil {
 			return err
@@ -220,38 +225,40 @@ func (s Service) Update(ctx context.Context, agent string) (Report, error) {
 			report.Status = "up_to_date"
 			return nil
 		}
-		committed := filepath.Join(parent, release.Version+"-"+strings.TrimPrefix(filepath.Base(stage), ".stage-"))
-		if err := os.Rename(stage, committed); err != nil {
-			return err
-		}
-		stage = ""
-		rollback, err := activate(s.InstallRoot, agent, committed)
-		if err != nil {
-			_ = os.RemoveAll(committed)
-			return err
-		}
-		selected, err := s.Detect(ctx, agent, s.InstallRoot)
-		if err == nil {
-			cmp, err = clibin.CompareVersions(selected.Version, release.Version)
-			if err == nil && cmp < 0 {
-				err = errors.New("updated CLI is not selected for execution")
-			}
-			if err == nil {
-				report.Path = selected.Path
-				report.CurrentVersion = selected.Version
-				report.Status = "up_to_date"
-				report.Error = ""
-				return nil
-			}
-		}
-		if restoreErr := rollback(); restoreErr != nil {
-			return fmt.Errorf("verify update: %w; restore prior selection: %v", err, restoreErr)
-		}
+	}
+	committed := filepath.Join(parent, release.Version+"-"+strings.TrimPrefix(filepath.Base(stage), ".stage-"))
+	if err := os.Rename(stage, committed); err != nil {
+		return err
+	}
+	stage = ""
+	rollback, err := activate(s.InstallRoot, agent, committed)
+	if err != nil {
 		_ = os.RemoveAll(committed)
 		return err
-	})
-	if err != nil {
-		return fail(err)
 	}
-	return report, nil
+	selected, err := s.Detect(ctx, agent, s.InstallRoot)
+	if err == nil && selected.Path == "" {
+		err = fmt.Errorf("cannot discover activated %s executable", agent)
+	}
+	if err == nil {
+		cmp, err = clibin.CompareVersions(selected.Version, release.Version)
+		if err == nil && install && (cmp != 0 || selected.Path != filepath.Join(clibin.ActiveDir(s.InstallRoot, agent), rel)) {
+			err = errors.New("installed CLI is not selected for execution")
+		}
+		if err == nil && cmp < 0 {
+			err = errors.New("updated CLI is not selected for execution")
+		}
+		if err == nil {
+			report.Path = selected.Path
+			report.CurrentVersion = selected.Version
+			report.Status = "up_to_date"
+			report.Error = ""
+			return nil
+		}
+	}
+	if restoreErr := rollback(); restoreErr != nil {
+		return fmt.Errorf("verify update: %w; restore prior selection: %v", err, restoreErr)
+	}
+	_ = os.RemoveAll(committed)
+	return err
 }

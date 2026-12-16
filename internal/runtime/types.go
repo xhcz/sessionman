@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/xhcz/sessionman/internal/agentparams"
+	"github.com/xhcz/sessionman/internal/nativedirs"
 )
 
 type Capability string
@@ -25,16 +26,22 @@ const (
 )
 
 type CommandPlan struct {
-	Executable string            `json:"executable" yaml:"executable"`
-	Args       []string          `json:"args" yaml:"args"`
-	Cwd        string            `json:"cwd,omitempty" yaml:"cwd,omitempty"`
-	Env        map[string]string `json:"env,omitempty" yaml:"env,omitempty"`
-	UnsetEnv   []string          `json:"unset_env,omitempty" yaml:"unset_env,omitempty"`
+	NativeDirs *nativedirs.AgentDirs `json:"-" yaml:"-"`
+	ClaudeMCP  []byte                `json:"-" yaml:"-"`
+	Executable string                `json:"executable" yaml:"executable"`
+	Args       []string              `json:"args" yaml:"args"`
+	Cwd        string                `json:"cwd,omitempty" yaml:"cwd,omitempty"`
+	Env        map[string]string     `json:"env,omitempty" yaml:"env,omitempty"`
+	UnsetEnv   []string              `json:"unset_env,omitempty" yaml:"unset_env,omitempty"`
 	// Agent triggers nativedirs.Ready + ResolvedArgs before process start.
 	Agent string `json:"-" yaml:"-"`
+	// OwnProcessTree enrolls native execution and its tools in a Windows kill-on-close job.
+	OwnProcessTree bool `json:"-" yaml:"-"`
 }
 
 type Detection struct {
+	Warning      string       `json:"warning,omitempty" yaml:"warning,omitempty"`
+	Error        string       `json:"error,omitempty" yaml:"error,omitempty"`
 	ID           string       `json:"id" yaml:"id"`
 	Name         string       `json:"name" yaml:"name"`
 	Installed    bool         `json:"installed" yaml:"installed"`
@@ -122,12 +129,18 @@ type AuthDriver interface {
 }
 
 type UsageWindow struct {
-	ID               string  `json:"id,omitempty" yaml:"id,omitempty"`
-	Name             string  `json:"name" yaml:"name"`
-	Window           string  `json:"window,omitempty" yaml:"window,omitempty"`
-	UsedPercent      float64 `json:"used_percent" yaml:"used_percent"`
-	RemainingPercent float64 `json:"remaining_percent" yaml:"remaining_percent"`
-	ResetsAt         string  `json:"resets_at,omitempty" yaml:"resets_at,omitempty"`
+	Disabled         bool     `json:"disabled,omitempty" yaml:"disabled,omitempty"`
+	ID               string   `json:"id,omitempty" yaml:"id,omitempty"`
+	Name             string   `json:"name" yaml:"name"`
+	Window           string   `json:"window,omitempty" yaml:"window,omitempty"`
+	UsedPercent      *float64 `json:"used_percent,omitempty" yaml:"used_percent,omitempty"`
+	RemainingPercent *float64 `json:"remaining_percent,omitempty" yaml:"remaining_percent,omitempty"`
+	UsedAmount       *float64 `json:"used_amount,omitempty" yaml:"used_amount,omitempty"`
+	RemainingAmount  *float64 `json:"remaining_amount,omitempty" yaml:"remaining_amount,omitempty"`
+	LimitAmount      *float64 `json:"limit_amount,omitempty" yaml:"limit_amount,omitempty"`
+	Unit             string   `json:"unit,omitempty" yaml:"unit,omitempty"`
+	Unlimited        bool     `json:"unlimited,omitempty" yaml:"unlimited,omitempty"`
+	ResetsAt         string   `json:"resets_at,omitempty" yaml:"resets_at,omitempty"`
 }
 
 type UsageGroup struct {

@@ -1,0 +1,15 @@
+version: "1"
+tests:
+  - id: owner-lease
+    title: 保留会话隔离并在租约撤销时取消整棵执行树
+    box: whitebox
+    isolation: readonly
+    timeout: 5m
+    preflight:
+      run: go test ./internal/subagents -run 'Test(WatchOwner|DaemonLease|LeaseLoss|DaemonControl)'
+    spec: |
+      作为宿主，我可以选择续租，并约定子代理能等待我恢复的最长时间。持续续租时，即使控制连接断开，任务也继续运行。
+      同一会话重新连接后能管理原任务。共享续租的其他会话看不到也不能操作它。两个客户端同时重连时，原控制连接仍可使用。
+      已失效、未标识或已撤销的宿主不能开始任务。运行中失去续租或宿主撤销后，即使马上开启新实例，旧任务及其派出的工具也会退出。
+      我能收到取消结果。如果结果无法保存，停止操作会向我说明失败原因。未选择续租时，宿主退出后，任务仍会自动回收。
+      子代理结束工作并持续空闲后会自行退出。

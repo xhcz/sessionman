@@ -39,7 +39,7 @@ const threadOf=marker=>{const out=execFor(marker)[0]?.output??'';return out.spli
 const results={versions:{codex:spawnSync('codex',['--version'],{encoding:'utf8'}).stdout.trim(),pi:spawnSync('pi',['--version'],{encoding:'utf8'}).stdout.trim()},models:{codexModel,piModel,piClampModel},effort:{codex:{},pi:{}}}
 try{
  const init=await rpc('initialize',{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'sessionman-effort-live',version:'1'}})
- const effortRun=async(model)=>{const marker=`[effort ${model} ${randomUUID()}]`;const r=await call('ExternalSubagent',{description:`effort ${model}`,prompt:`${marker} Reply with exactly: OK`,model,run_in_background:false});return {marker,...r}}
+ const effortRun=async(model)=>{const marker=`[effort ${model} ${randomUUID()}]`;const r=await call('ExternalSubagent',{timeout_seconds:180,description:`effort ${model}`,prompt:`${marker} Reply with exactly: OK`,model,run_in_background:false});return {marker,...r}}
  const [codexEffort,piEffort,clamp]=await Promise.all([
   Promise.all(codexLevels.map(level=>effortRun(`codex-${level}`).then(r=>({level,...r})))),
   Promise.all(piLevels.map(level=>effortRun(`pi-${level}`).then(r=>({level,...r})))),

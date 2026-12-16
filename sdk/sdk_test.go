@@ -3,6 +3,7 @@ package sdk
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -20,6 +21,7 @@ func TestRunTurnAGYACP(t *testing.T) {
 	dir := t.TempDir()
 	mockBin := filepath.Join(dir, "agy")
 	script := `#!/bin/sh
+if [ "$1" = "--version" ]; then echo 1.0.0; exit; fi
 while IFS= read -r line; do
   case "$line" in
     *'"method":"initialize"'*)
@@ -45,7 +47,7 @@ done
 	if err := os.WriteFile(mockBin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	isolateShimPath(t, dir)
 
 	res, err := RunTurn(context.Background(), TurnRequest{
 		Agent:  "agy",
@@ -60,4 +62,22 @@ done
 	if !res.Completed || res.Text != "VERDICT: PASS" {
 		t.Fatalf("got %+v, want Completed=true Text='VERDICT: PASS'", res)
 	}
+}
+
+// A broken fixture must never fall through to an installed, signed-in agent.
+func isolateShimPath(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SM_CLI_INSTALL_ROOT", "")
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	for _, name := range []string{"sed", "cat"} {
+		tool, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(tool, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir)
 }

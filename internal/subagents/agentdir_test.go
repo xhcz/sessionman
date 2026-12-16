@@ -7,6 +7,79 @@ import (
 	"testing"
 )
 
+func TestReadMetaMigratesLegacyContextWatermark(t *testing.T) {
+	for _, tc := range []struct {
+		legacy int
+		want   int
+	}{
+		{1, 0},  // 100%
+		{2, 1},  // 120%
+		{10, 1}, // 280%
+		{11, 2}, // 300%
+		{45, 2}, // 980%
+		{46, 3}, // 1000%
+		{71, 3}, // 1500%
+	} {
+		t.Run(strconv.Itoa(tc.legacy), func(t *testing.T) {
+			dir := t.TempDir()
+			data := []byte(`{"context_notified_step":` + strconv.Itoa(tc.legacy) + `}`)
+			if err := os.WriteFile(metaPath(dir), data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			meta, err := ReadMeta(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if meta.ContextNotifiedStep != tc.want {
+				t.Fatalf("migrated step = %d, want %d", meta.ContextNotifiedStep, tc.want)
+			}
+			if err := WriteMeta(dir, meta); err != nil {
+				t.Fatal(err)
+			}
+			meta, err = ReadMeta(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if meta.ContextNotifiedStep != tc.want {
+				t.Fatalf("reloaded step = %d, want %d", meta.ContextNotifiedStep, tc.want)
+			}
+		})
+	}
+}
+
+func TestReadMetaPrefersExplicitMilestoneFieldOverLegacy(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want int
+	}{
+		{
+			name: "explicit zero overrides legacy",
+			raw:  `{"context_milestone_step":0,"context_notified_step":46}`,
+			want: 0,
+		},
+		{
+			name: "explicit nonzero overrides legacy",
+			raw:  `{"context_milestone_step":1,"context_notified_step":46}`,
+			want: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(metaPath(dir), []byte(tc.raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			meta, err := ReadMeta(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if meta.ContextNotifiedStep != tc.want {
+				t.Fatalf("step = %d, want %d", meta.ContextNotifiedStep, tc.want)
+			}
+		})
+	}
+}
+
 func TestStopOwnedAgentsCleansUpStoppedDaemon(t *testing.T) {
 	home := t.TempDir()
 	ownerID := "outer-test-owner"

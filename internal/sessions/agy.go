@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xhcz/sessionman/internal/agentparams"
+	"github.com/xhcz/sessionman/internal/nativedirs"
 	_ "modernc.org/sqlite"
 )
 
@@ -526,10 +528,96 @@ func WriteAgyDatabaseFile(detail Session, path string) error {
 	if err != nil {
 		return err
 	}
-	return writeAgyStepsDatabase(detail.ID, detail.Workspace, detail.StartedAt, steps, path)
+	return writeAgyStepsDatabase(detail.ID, detail.Workspace, detail.StartedAt, steps, path, AgySessionOptions{})
 }
 
-func writeAgyStepsDatabase(sessionID, workspace, startedAt string, steps [][]byte, path string) error {
+// AgySessionOptions configures optional agent metadata written into a
+// synthesized AGY session database and summary row.
+type AgySessionOptions struct {
+	Minimum    bool
+	IncludeMCP bool
+}
+
+var (
+	agyMinimumPromptSections = []string{
+		"user_information",
+		"mcp_servers",
+		"skills",
+		"user_rules",
+		"messaging",
+		"artifacts",
+		"guidelines",
+		"communication_style",
+		"subagents",
+	}
+	agyMinimumChecks = []string{
+		"message_continue_check",
+		"terminal_step_check",
+		"max_generator_invocations_check",
+		"empty_output_continuation_check",
+		"force_invocation",
+		"no_tool_call_check",
+	}
+)
+
+func agyConfigDir() string {
+	if ad := nativedirs.Cached("agy"); ad != nil && ad.ConfigDir != "" {
+		return ad.ConfigDir
+	}
+	return filepath.Join(nativedirs.NativeRoot("agy", ""), "config")
+}
+
+func agyMinimumAgentURI(configDir, name string) string {
+	u := agyFileURL(filepath.Join(configDir, "agents", name+".md"))
+	return u.String()
+}
+
+func agyMinimumMetadataFields(opts AgySessionOptions) []byte {
+	configDir := agyConfigDir()
+	name := agentparams.AgyMinimumName(opts.IncludeMCP)
+	agentURI := agyMinimumAgentURI(configDir, name)
+	var items [][]byte
+	for _, s := range agyMinimumPromptSections {
+		items = append(items, agyBytes(2, agyText(2, s)))
+	}
+	for _, t := range agentparams.AgyMinimumBaseTools {
+		items = append(items, agyBytes(3, agyJoin(agyText(1, t), agyInt(2, 1))))
+	}
+	// Only declare MCP tools when the session actually mounts MCP servers;
+	// AGY ACP with --include-default-customizations=false does not register
+	// call_mcp_tool/list_resources/read_resource when mcpServers is empty.
+	if opts.IncludeMCP {
+		for _, t := range agentparams.AgyMinimumMCPTools {
+			items = append(items, agyBytes(3, agyJoin(agyText(1, t), agyInt(2, 1))))
+		}
+	}
+	for _, c := range agyMinimumChecks {
+		items = append(items, agyBytes(5, agyJoin(agyText(1, c), agyInt(2, 1))))
+	}
+	policy := agyBytes(4, agyJoin(
+		agyBytes(1, agyInt(2, 1)),
+		agyBytes(2, agyInt(1, 1)),
+		agyBytes(4, agyInt(1, 1)),
+		agyBytes(7, agyInt(1, 1)),
+		agyText(8, agentURI),
+		agyBytes(9, agyInt(1, 1)),
+	))
+	cfg := agyJoin(agyBytes(1, agyJoin(items...)), policy)
+	f4 := agyBytes(4, agyJoin(
+		agyText(1, name),
+		agyBytes(7, agyBytes(18, cfg)),
+		agyText(8, "Minimal coding runtime with file, shell, background task, subagent, and MCP tools."),
+		agyInt(12, 0),
+		agyInt(13, 1),
+	))
+	f10 := agyBytes(10, agyJoin(
+		agyBytes(17, agyText(16, agentURI)),
+		agyBytes(18, cfg),
+	))
+	return agyJoin(f4, f10, agyInt(25, 1))
+}
+
+func writeAgyStepsDatabase(sessionID, workspace, startedAt string, steps [][]byte, path string, opts AgySessionOptions) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
@@ -577,6 +665,17 @@ func writeAgyStepsDatabase(sessionID, workspace, startedAt string, steps [][]byt
 	workspaceURL := agyFileURL(workspace)
 	uri := workspaceURL.String()
 	metadata := agyJoin(agyBytes(1, agyText(1, uri)), agyBytes(2, agyTimestamp(startedAt)), agyText(3, newUUID()), agyText(6, sessionID), agyText(7, uri), agyText(18, "default-cli-project"))
+	if opts.Minimum {
+		metadata = agyJoin(
+			agyBytes(1, agyText(1, uri)),
+			agyBytes(2, agyTimestamp(startedAt)),
+			agyText(3, newUUID()),
+			agyMinimumMetadataFields(opts),
+			agyText(6, sessionID),
+			agyText(7, uri),
+			agyText(18, "default-cli-project"),
+		)
+	}
 	if _, err = tx.Exec(`INSERT INTO trajectory_meta VALUES (?,?,4,17)`, newUUID(), sessionID); err != nil {
 		return err
 	}
@@ -607,6 +706,12 @@ func agySessionPath(appDataDir string) (id, path string) {
 // WriteAgySessionFile writes a session into the agy app_data_dir (the
 // directory containing conversations/ and conversation_summaries.db).
 func WriteAgySessionFile(detail Session, appDataDir string) (string, error) {
+	return WriteAgySessionFileWithOptions(detail, appDataDir, AgySessionOptions{})
+}
+
+// WriteAgySessionFileWithOptions writes a session into the agy app_data_dir
+// with optional custom-agent metadata (such as --minimum).
+func WriteAgySessionFileWithOptions(detail Session, appDataDir string, opts AgySessionOptions) (string, error) {
 	id, path := agySessionPath(appDataDir)
 	detail.ID = id
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -616,18 +721,18 @@ func WriteAgySessionFile(detail Session, appDataDir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := writeAgyStepsDatabase(detail.ID, detail.Workspace, detail.StartedAt, steps, path); err != nil {
+	if err := writeAgyStepsDatabase(detail.ID, detail.Workspace, detail.StartedAt, steps, path, opts); err != nil {
 		return "", err
 	}
 	summary := SummaryOf(detail)
-	if err := upsertAgySummary(appDataDir, id, detail.Workspace, firstNonEmpty(detail.Title, summary.FirstUserMessage), summary.LatestUserMessage, steps); err != nil {
+	if err := upsertAgySummary(appDataDir, id, detail.Workspace, firstNonEmpty(detail.Title, summary.FirstUserMessage), summary.LatestUserMessage, steps, opts); err != nil {
 		_ = os.Remove(path)
 		return "", err
 	}
 	return id, nil
 }
 
-func upsertAgySummary(appDataDir, id, workspace, title, preview string, steps [][]byte) error {
+func upsertAgySummary(appDataDir, id, workspace, title, preview string, steps [][]byte, opts AgySessionOptions) error {
 	db, err := agyOpen(filepath.Join(appDataDir, "conversation_summaries.db"), false)
 	if err != nil {
 		return err
@@ -656,6 +761,10 @@ func upsertAgySummary(appDataDir, id, workspace, title, preview string, steps []
 			lastUser = i
 		}
 	}
-	_, err = db.Exec(`INSERT INTO conversation_summaries(conversation_id,title,preview,step_count,last_modified_time,workspace_uris,last_user_input_time,last_user_input_step_index,project_id) VALUES (?,?,?,?,?,?,?,?,?)`, id, title, preview, len(steps), now, string(uris), now, lastUser, "default-cli-project")
+	agentName := ""
+	if opts.Minimum {
+		agentName = agentparams.AgyMinimumName(opts.IncludeMCP)
+	}
+	_, err = db.Exec(`INSERT INTO conversation_summaries(conversation_id,title,preview,step_count,last_modified_time,workspace_uris,last_user_input_time,last_user_input_step_index,project_id,agent_name) VALUES (?,?,?,?,?,?,?,?,?,?)`, id, title, preview, len(steps), now, string(uris), now, lastUser, "default-cli-project", agentName)
 	return err
 }

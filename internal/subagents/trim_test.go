@@ -95,6 +95,7 @@ func (r *fakeStreamRunner) startFakePi(plan runtime.CommandPlan) *runtime.Stream
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	done := make(chan struct{})
+	killed := make(chan struct{})
 	sessionPath := flagValue(plan.Args, "--session")
 	provider, model, _ := strings.Cut(r.piModel, "/")
 
@@ -154,6 +155,7 @@ func (r *fakeStreamRunner) startFakePi(plan runtime.CommandPlan) *runtime.Stream
 		var lastRecordID string
 		for scanner.Scan() {
 			var req struct {
+				ID      string `json:"id"`
 				Type    string `json:"type"`
 				Message string `json:"message"`
 			}
@@ -167,12 +169,17 @@ func (r *fakeStreamRunner) startFakePi(plan runtime.CommandPlan) *runtime.Stream
 			writeJSON(map[string]any{
 				"type":    "response",
 				"command": "prompt",
+				"id":      req.ID,
 				"success": true,
 				"data":    map[string]any{"disposition": "started"},
 			})
 			writeJSON(map[string]any{"type": "session", "id": sessionID})
 			if sc.blockCh != nil {
-				<-sc.blockCh
+				select {
+				case <-sc.blockCh:
+				case <-killed:
+					return
+				}
 			}
 			ensureHeader()
 			msgSeq++
@@ -237,7 +244,11 @@ func (r *fakeStreamRunner) startFakePi(plan runtime.CommandPlan) *runtime.Stream
 		inW,
 		outR,
 		func() string { return "" },
-		func() { _ = inW.Close(); _ = inR.Close() },
+		sync.OnceFunc(func() {
+			close(killed)
+			_ = inW.Close()
+			_ = inR.Close()
+		}),
 		func() error { <-done; return nil },
 	)
 }
@@ -458,7 +469,6 @@ func newTestEnv(t *testing.T, preset presets.Preset, turns []fakeTurnScript, lin
 		Runner:       runner,
 		ctx:          ctx,
 		agents:       map[string]*ExternalSubagentState{},
-		names:        map[string]string{},
 		connectionID: "connection-test",
 		ownerID:      "owner-test",
 		ownerPID:     os.Getpid(),
@@ -553,31 +563,32 @@ func TestContextNotificationsSteppedColdRestartAndPiTrim(t *testing.T) {
 		Model:       "openai-codex/gpt-5.6-luna",
 	}
 	turns := []fakeTurnScript{
-		{reply: "r1", usageTokens: 25000}, // Turn 1: hits 100% (step 1) -> notify
-		{reply: "r2", usageTokens: 27000}, // Turn 2: still step 1 -> no notify
-		{reply: "r3", usageTokens: 30000}, // Turn 3: hits 120% (step 2) -> notify
-		{reply: "r4", usageTokens: 35000}, // Turn 4: hits 140% (step 3) -> notify
-		{reply: "r5", usageTokens: 36000}, // Turn 5 (after cold restart): still step 3 -> no notify
-		{reply: "r6", usageTokens: 40000}, // Turn 6: hits 160% (step 4) -> notify
-		{reply: "r7", usageTokens: 25000}, // Turn 7 (after trim): reset -> hits 100% (step 1) again -> notify!
+		{reply: "r1", usageTokens: 25000},  // 100%
+		{reply: "r2", usageTokens: 29750},  // 119%
+		{reply: "r3", usageTokens: 30000},  // 120%
+		{reply: "r4", usageTokens: 75000},  // 300%
+		{reply: "r5", usageTokens: 250000}, // 1000%
+		{reply: "r6", usageTokens: 375000}, // 1500% after cold restart
+		{reply: "r7", usageTokens: 30000},  // 120% after trim
 	}
 	env := newTestEnv(t, preset, turns, 5*time.Second)
 
 	// Start turn 1 in foreground.
 	bgFalse := false
 	startArgs, _ := json.Marshal(ExternalSubagentInput{
-		Description: "test task",
-		Prompt:      "turn 1 prompt",
-		Model:       "pi-worker",
-		Name:        "worker",
-		Background:  &bgFalse,
+		TimeoutSeconds: 60,
+		Description:    "test task",
+		Prompt:         "turn 1 prompt",
+		Model:          "pi-worker",
+		Name:           "worker",
+		Background:     &bgFalse,
 	})
 	startOut, err := env.server.call("StartExternalSubagent", startArgs)
 	if err != nil {
 		t.Fatalf("StartExternalSubagent: %v", err)
 	}
-	if !strings.Contains(startOut, "TrimExternalSubagent") {
-		t.Fatalf("expected over-threshold context warning in foreground report: %s", startOut)
+	if !strings.Contains(startOut, "Context warning: 25000 tokens (100% of 25000 optimal working tokens)") {
+		t.Fatalf("expected context warning at 100%% in foreground report: %s", startOut)
 	}
 
 	a, err := env.server.target("worker")
@@ -594,49 +605,45 @@ func TestContextNotificationsSteppedColdRestartAndPiTrim(t *testing.T) {
 		waitForReports(t, a.Dir, wantReports)
 	}
 
-	// After turn 1 (25000): 1 system notice (100%).
-	notices := systemMessages(readAllEvents(a.Dir))
-	if len(notices) != 1 || !strings.Contains(notices[0].Message, "100% milestone") {
-		t.Fatalf("after turn 1: got %d notices (%+v), want 1 with 100%% milestone", len(notices), notices)
+	checkNotices := func(turn int, milestones ...string) {
+		t.Helper()
+		notices := systemMessages(readAllEvents(a.Dir))
+		if len(notices) != len(milestones) {
+			t.Fatalf("after turn %d: got %d notices, want %d", turn, len(notices), len(milestones))
+		}
+		for i, milestone := range milestones {
+			if !strings.Contains(notices[i].Message, " "+milestone+" milestone") {
+				t.Fatalf("after turn %d: notice[%d] = %q, want %s milestone", turn, i, notices[i].Message, milestone)
+			}
+		}
 	}
+	checkNotices(1)
 
-	// Turn 2 (27000): still in [100%, 120%), must NOT re-fire.
-	sendTurn("turn 2 prompt", 2)
-	notices = systemMessages(readAllEvents(a.Dir))
-	if len(notices) != 1 {
-		t.Fatalf("after turn 2 (27000): expected still 1 notice, got %d", len(notices))
-	}
-
-	// Turn 3 (30000): 120% milestone -> fires 2nd notice.
-	sendTurn("turn 3 prompt", 3)
-	notices = systemMessages(readAllEvents(a.Dir))
-	if len(notices) != 2 || !strings.Contains(notices[1].Message, "120% milestone") {
-		t.Fatalf("after turn 3 (30000): got %d notices, want 2 with 120%% milestone", len(notices))
-	}
-
-	// Turn 4 (35000): 140% milestone -> fires 3rd notice.
-	sendTurn("turn 4 prompt", 4)
-	notices = systemMessages(readAllEvents(a.Dir))
-	if len(notices) != 3 || !strings.Contains(notices[2].Message, "140% milestone") {
-		t.Fatalf("after turn 4 (35000): got %d notices, want 3 with 140%% milestone", len(notices))
-	}
-
-	// Verify ListExternalSubagentSessions reports context tokens and over-threshold trim hint.
-	listOut, err := env.server.call("ListExternalSubagentSessions", json.RawMessage(`{}`))
+	// Session details offer a trim hint at 100%, before the first proactive notice.
+	listOut, err := env.server.call("ListExternalSubagentSessions", json.RawMessage(`{"task_id":"worker"}`))
 	if err != nil {
 		t.Fatalf("ListExternalSubagentSessions: %v", err)
 	}
-	if !strings.Contains(listOut, "Context tokens: 35000 / 25000 optimal (140%)") || !strings.Contains(listOut, "TrimExternalSubagent") {
+	if !strings.Contains(listOut, "Context tokens: 25000 / 25000 optimal (100%)") || !strings.Contains(listOut, "TrimExternalSubagent") {
 		t.Fatalf("ListExternalSubagentSessions missing expected context status:\n%s", listOut)
 	}
+
+	sendTurn("turn 2 prompt", 2)
+	checkNotices(2)
+	sendTurn("turn 3 prompt", 3)
+	checkNotices(3, "120%")
+	sendTurn("turn 4 prompt", 4)
+	checkNotices(4, "120%", "300%")
+	sendTurn("turn 5 prompt", 5)
+	checkNotices(5, "120%", "300%", "1000%")
 
 	// Simulate cold daemon exit (linger expiry) and verify meta.json persisted watermark.
 	metaBeforeCold, err := ReadMeta(a.Dir)
 	if err != nil {
 		t.Fatalf("ReadMeta: %v", err)
 	}
-	if metaBeforeCold.ContextTokens != 35000 || metaBeforeCold.ContextNotifiedStep != 3 {
-		t.Fatalf("meta before cold restart = {tokens:%d step:%d}, want {35000, 3}", metaBeforeCold.ContextTokens, metaBeforeCold.ContextNotifiedStep)
+	if metaBeforeCold.ContextTokens != 250000 || metaBeforeCold.ContextNotifiedStep != 3 {
+		t.Fatalf("meta before cold restart = {tokens:%d step:%d}, want {250000, 3}", metaBeforeCold.ContextTokens, metaBeforeCold.ContextNotifiedStep)
 	}
 	env.mu.Lock()
 	env.daemons[0].shutdown()
@@ -645,27 +652,21 @@ func TestContextNotificationsSteppedColdRestartAndPiTrim(t *testing.T) {
 
 	// Verify ListExternalSubagentSessions on a COLD (lingered-out) daemon still
 	// reads ContextTokens from meta.json and displays the over-threshold trim hint.
-	coldListOut, err := env.server.call("ListExternalSubagentSessions", json.RawMessage(`{}`))
+	compact, err := env.server.callList(nil)
+	if err != nil || !strings.Contains(compact, "context=1000%") {
+		t.Fatalf("cold compact list = %q: %v", compact, err)
+	}
+	coldListOut, err := env.server.call("ListExternalSubagentSessions", json.RawMessage(`{"task_id":"worker"}`))
 	if err != nil {
 		t.Fatalf("ListExternalSubagentSessions (cold daemon): %v", err)
 	}
-	if !strings.Contains(coldListOut, "Context tokens: 35000 / 25000 optimal (140%)") || !strings.Contains(coldListOut, "TrimExternalSubagent") {
+	if !strings.Contains(coldListOut, "Context tokens: 250000 / 25000 optimal (1000%)") || !strings.Contains(coldListOut, "TrimExternalSubagent") {
 		t.Fatalf("cold ListExternalSubagentSessions missing expected context status:\n%s", coldListOut)
 	}
 
-	// Turn 5 (36000) on cold-resumed daemon: watermark=3 survived restart -> must NOT re-fire!
-	sendTurn("turn 5 prompt", 5)
-	notices = systemMessages(readAllEvents(a.Dir))
-	if len(notices) != 3 {
-		t.Fatalf("after cold restart turn 5 (36000): expected still 3 notices, got %d", len(notices))
-	}
-
-	// Turn 6 (40000): crosses 160% (step 4) -> fires 4th notice.
+	// The persisted watermark suppresses another notice at 1500% after cold restart.
 	sendTurn("turn 6 prompt", 6)
-	notices = systemMessages(readAllEvents(a.Dir))
-	if len(notices) != 4 || !strings.Contains(notices[3].Message, "160% milestone") {
-		t.Fatalf("after turn 6 (40000): got %d notices, want 4 with 160%% milestone", len(notices))
-	}
+	checkNotices(6, "120%", "300%", "1000%")
 
 	// Now we have 6 user turns: TrimExternalSubagent should offload 1 middle turn!
 	metaBeforeTrim, err := ReadMeta(a.Dir)
@@ -717,17 +718,14 @@ func TestContextNotificationsSteppedColdRestartAndPiTrim(t *testing.T) {
 		t.Fatalf("expected offload history pointer message in trimmed Pi transcript")
 	}
 
-	// Turn 7 (25000) resumes the NEW trimmed Pi session and re-triggers 100% milestone!
+	// The next turn resumes the trimmed Pi session and triggers a fresh 120% notice.
 	sendTurn("turn 7 prompt", 7)
 	plans := env.runner.recordedPlans()
 	lastPlan := plans[len(plans)-1]
 	if gotSess := flagValue(lastPlan.Args, "--session"); gotSess != metaAfterTrim.Session {
 		t.Fatalf("resumed Pi process got --session %q, want trimmed %q", gotSess, metaAfterTrim.Session)
 	}
-	notices = systemMessages(readAllEvents(a.Dir))
-	if len(notices) != 5 || !strings.Contains(notices[4].Message, "100% milestone") {
-		t.Fatalf("after post-trim turn 7 (25000): got %d notices, want 5 with fresh 100%% milestone", len(notices))
-	}
+	checkNotices(7, "120%", "300%", "1000%", "120%")
 }
 
 func TestTrimClaudeSessionEndToEnd(t *testing.T) {
@@ -752,11 +750,12 @@ func TestTrimClaudeSessionEndToEnd(t *testing.T) {
 
 	bgFalse := false
 	startArgs, _ := json.Marshal(ExternalSubagentInput{
-		Description: "claude task",
-		Prompt:      "claude turn 1",
-		Model:       "claude-worker",
-		Name:        "cw",
-		Background:  &bgFalse,
+		TimeoutSeconds: 60,
+		Description:    "claude task",
+		Prompt:         "claude turn 1",
+		Model:          "claude-worker",
+		Name:           "cw",
+		Background:     &bgFalse,
 	})
 	if _, err := env.server.call("StartExternalSubagent", startArgs); err != nil {
 		t.Fatalf("StartExternalSubagent: %v", err)
@@ -773,6 +772,11 @@ func TestTrimClaudeSessionEndToEnd(t *testing.T) {
 		waitForReports(t, a.Dir, i)
 	}
 
+	// A report file becomes visible before the daemon finishes saving metadata.
+	// The status call waits for that same settle critical section.
+	if _, err := controlCall(a.Socket, controlRequest{Op: "status"}); err != nil {
+		t.Fatal(err)
+	}
 	// Verify per-step assistant usage (26000) was tracked, NOT cumulative resultTokens (99999).
 	metaBefore, err := ReadMeta(a.Dir)
 	if err != nil {
@@ -839,11 +843,12 @@ func TestTrimTooFewTurnsIsNonDestructive(t *testing.T) {
 
 	bgFalse := false
 	startArgs, _ := json.Marshal(ExternalSubagentInput{
-		Description: "short task",
-		Prompt:      "turn 1",
-		Model:       "pi-short",
-		Name:        "shorty",
-		Background:  &bgFalse,
+		TimeoutSeconds: 60,
+		Description:    "short task",
+		Prompt:         "turn 1",
+		Model:          "pi-short",
+		Name:           "shorty",
+		Background:     &bgFalse,
 	})
 	if _, err := env.server.call("StartExternalSubagent", startArgs); err != nil {
 		t.Fatal(err)
@@ -876,8 +881,8 @@ func TestTrimTooFewTurnsIsNonDestructive(t *testing.T) {
 	if metaAfter.Session != metaBefore.Session || metaAfter.NativeID != metaBefore.NativeID {
 		t.Fatalf("session changed on non-destructive trim: before=%+v after=%+v", metaBefore, metaAfter)
 	}
-	if metaAfter.ContextTokens != 30000 || metaAfter.ContextNotifiedStep != 2 {
-		t.Fatalf("context counters mutated on non-destructive trim: tokens=%d step=%d, want 30000/2",
+	if metaAfter.ContextTokens != 30000 || metaAfter.ContextNotifiedStep != 1 {
+		t.Fatalf("context counters mutated on non-destructive trim: tokens=%d step=%d, want 30000/1",
 			metaAfter.ContextTokens, metaAfter.ContextNotifiedStep)
 	}
 }
@@ -903,11 +908,12 @@ func TestTrimRejectedWhileRunning(t *testing.T) {
 
 	bgTrue := true
 	startArgs, _ := json.Marshal(ExternalSubagentInput{
-		Description: "busy task",
-		Prompt:      "take a while",
-		Model:       "pi-busy",
-		Name:        "busy",
-		Background:  &bgTrue,
+		TimeoutSeconds: 60,
+		Description:    "busy task",
+		Prompt:         "take a while",
+		Model:          "pi-busy",
+		Name:           "busy",
+		Background:     &bgTrue,
 	})
 	if _, err := env.server.call("StartExternalSubagent", startArgs); err != nil {
 		t.Fatal(err)
@@ -926,51 +932,55 @@ func TestTrimRejectedWhileRunning(t *testing.T) {
 }
 
 func TestCustomAndDisabledOptimalContextTokens(t *testing.T) {
-	t.Run("custom 10000 threshold notifies at 10K 12K 14K", func(t *testing.T) {
-		custom := 10000
-		preset := presets.Preset{
-			Name:                 "pi-custom",
-			Description:          "Custom 10k threshold",
-			Agent:                "pi",
-			Model:                "openai-codex/gpt-5.6-luna",
-			OptimalContextTokens: &custom,
-		}
-		turns := []fakeTurnScript{
-			{reply: "t1", usageTokens: 10000}, // 100% -> notify
-			{reply: "t2", usageTokens: 11500}, // still < 120% -> no notify
-			{reply: "t3", usageTokens: 12000}, // 120% -> notify
-			{reply: "t4", usageTokens: 14000}, // 140% -> notify
-		}
-		env := newTestEnv(t, preset, turns, 5*time.Second)
-		bgFalse := false
-		startArgs, _ := json.Marshal(ExternalSubagentInput{
-			Description: "custom threshold",
-			Prompt:      "turn 1",
-			Model:       "pi-custom",
-			Name:        "c10k",
-			Background:  &bgFalse,
-		})
-		if _, err := env.server.call("StartExternalSubagent", startArgs); err != nil {
-			t.Fatal(err)
-		}
-		a, _ := env.server.target("c10k")
-		for i := 2; i <= 4; i++ {
-			raw, _ := json.Marshal(map[string]any{"to": "c10k", "message": fmt.Sprintf("turn %d", i)})
+	for _, tc := range []struct {
+		name      string
+		jump      int
+		milestone string
+	}{
+		{"jump to 3.5x", 35000, "300%"},
+		{"jump to 12x", 120000, "1000%"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			custom := 10000
+			preset := presets.Preset{
+				Name:                 "pi-custom",
+				Description:          "Custom 10k threshold",
+				Agent:                "pi",
+				Model:                "openai-codex/gpt-5.6-luna",
+				OptimalContextTokens: &custom,
+			}
+			turns := []fakeTurnScript{
+				{reply: "t1", usageTokens: tc.jump},
+				{reply: "t2", usageTokens: 12000},
+			}
+			env := newTestEnv(t, preset, turns, 5*time.Second)
+			bgFalse := false
+			startArgs, _ := json.Marshal(ExternalSubagentInput{
+				TimeoutSeconds: 60,
+				Description:    "custom threshold",
+				Prompt:         "turn 1",
+				Model:          "pi-custom",
+				Name:           "c10k",
+				Background:     &bgFalse,
+			})
+			if _, err := env.server.call("StartExternalSubagent", startArgs); err != nil {
+				t.Fatal(err)
+			}
+			a, err := env.server.target("c10k")
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw := json.RawMessage(`{"to":"c10k","message":"turn 2"}`)
 			if _, err := env.server.call("SendExternalSubagentMessage", raw); err != nil {
 				t.Fatal(err)
 			}
-			waitForReports(t, a.Dir, i)
-		}
-		notices := systemMessages(readAllEvents(a.Dir))
-		if len(notices) != 3 {
-			t.Fatalf("expected 3 notices (100%%, 120%%, 140%%), got %d: %+v", len(notices), notices)
-		}
-		for i, want := range []string{"100% milestone", "120% milestone", "140% milestone"} {
-			if !strings.Contains(notices[i].Message, want) {
-				t.Fatalf("notice[%d] = %q, want %q", i, notices[i].Message, want)
+			waitForReports(t, a.Dir, 2)
+			notices := systemMessages(readAllEvents(a.Dir))
+			if len(notices) != 1 || !strings.Contains(notices[0].Message, " "+tc.milestone+" milestone") {
+				t.Fatalf("got %d notices (%+v), want 1 with %s milestone", len(notices), notices, tc.milestone)
 			}
-		}
-	})
+		})
+	}
 
 	t.Run("disabled 0 threshold never notifies", func(t *testing.T) {
 		disabled := 0
@@ -987,11 +997,12 @@ func TestCustomAndDisabledOptimalContextTokens(t *testing.T) {
 		env := newTestEnv(t, preset, turns, 5*time.Second)
 		bgFalse := false
 		startArgs, _ := json.Marshal(ExternalSubagentInput{
-			Description: "disabled threshold",
-			Prompt:      "turn 1",
-			Model:       "pi-disabled",
-			Name:        "c0",
-			Background:  &bgFalse,
+			TimeoutSeconds: 60,
+			Description:    "disabled threshold",
+			Prompt:         "turn 1",
+			Model:          "pi-disabled",
+			Name:           "c0",
+			Background:     &bgFalse,
 		})
 		out, err := env.server.call("StartExternalSubagent", startArgs)
 		if err != nil {
@@ -1036,7 +1047,7 @@ func TestServerToolsAndClaudeAllowedToolsIncludeTrim(t *testing.T) {
 		Mode:  agentparams.ModeYolo,
 		MCP: agentparams.MCPConfig{
 			Servers: map[string]agentparams.MCPServer{
-				"sessionman": {Command: "sm", Args: []string{"mcp", "serve"}},
+				"sessionman": {Command: "sm", Args: []string{"mcp", "serve"}, Builtin: true},
 			},
 		},
 	})
@@ -1359,6 +1370,7 @@ func TestSteerDoesNotDeadlockWithConcurrentOnUsage(t *testing.T) {
 		scanner := bufio.NewScanner(inR)
 		for scanner.Scan() {
 			var req struct {
+				ID   string `json:"id"`
 				Type string `json:"type"`
 			}
 			if json.Unmarshal(scanner.Bytes(), &req) != nil {
@@ -1368,6 +1380,7 @@ func TestSteerDoesNotDeadlockWithConcurrentOnUsage(t *testing.T) {
 			case "prompt":
 				writeJSON(map[string]any{
 					"type":    "response",
+					"id":      req.ID,
 					"command": "prompt",
 					"success": true,
 					"data":    map[string]any{"disposition": "started"},
@@ -1390,6 +1403,7 @@ func TestSteerDoesNotDeadlockWithConcurrentOnUsage(t *testing.T) {
 				})
 				writeJSON(map[string]any{
 					"type":    "response",
+					"id":      req.ID,
 					"command": "steer",
 					"success": true,
 					"data":    map[string]any{"disposition": "queued"},

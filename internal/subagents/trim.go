@@ -32,6 +32,10 @@ func (d *Daemon) logTrimGC(err error) {
 
 func (d *Daemon) trim() controlResponse {
 	d.mu.Lock()
+	if d.meta.FirstTurnPending {
+		d.mu.Unlock()
+		return controlResponse{Error: errFirstTurnPending.Error()}
+	}
 	if d.stopping {
 		d.mu.Unlock()
 		return controlResponse{Error: "daemon is stopping"}
@@ -294,7 +298,21 @@ func (d *Daemon) materializeTrimmedSession(agent, agentID string, preset presets
 		}
 		return newID, newID, nil
 	case "agy":
-		newID, err := sessions.WriteAgySessionFile(trimmed, store.agyAppDataDir)
+		d.mu.Lock()
+		req, err := d.parameterRequest(nativedirs.Cached("agy"))
+		dirs := d.launchDirs()
+		d.mu.Unlock()
+		if err != nil {
+			return "", "", err
+		}
+		ad, err := nativedirs.ResolveAgyLaunch(dirs, req, agentparams.ACP)
+		if err != nil {
+			return "", "", err
+		}
+		newID, err := sessions.WriteAgySessionFileWithOptions(trimmed, store.agyAppDataDir, sessions.AgySessionOptions{
+			Minimum:    req.Minimum,
+			IncludeMCP: len(ad.MCP.Servers) > 0,
+		})
 		if err != nil {
 			return "", "", err
 		}

@@ -18,6 +18,7 @@ type usageEntry struct {
 	Subscription string               `json:"subscription,omitempty" yaml:"subscription,omitempty"`
 	Groups       []runtime.UsageGroup `json:"groups,omitempty" yaml:"groups,omitempty"`
 	ResetCredits *int                 `json:"reset_credits,omitempty" yaml:"reset_credits,omitempty"`
+	Note         string               `json:"note,omitempty" yaml:"note,omitempty"`
 	Error        string               `json:"error,omitempty" yaml:"error,omitempty"`
 }
 
@@ -62,7 +63,15 @@ func (a App) authUsage(ctx context.Context, args []string) error {
 
 func (a App) queryAgentUsageEntry(ctx context.Context, agent runtime.Agent) usageEntry {
 	entry := usageEntry{Agent: agent.ID}
-	if _, err := a.agentPath(ctx, agent.Binary); err != nil {
+	ctx, cancel := context.WithTimeout(ctx, overviewTimeout)
+	defer cancel()
+	if path, err := a.agentPath(ctx, agent.Binary); err != nil {
+		if path != "" {
+			entry.Installed = true
+			entry.Status = "error"
+			entry.Error = runtime.RedactSecrets(err.Error())
+			return entry
+		}
 		entry.Status = "not_installed"
 		return entry
 	}
@@ -75,13 +84,14 @@ func (a App) queryAgentUsageEntry(ctx context.Context, agent runtime.Agent) usag
 	report, err := agent.Usage.Usage(ctx, a.Runner)
 	if err != nil {
 		entry.Status = "error"
-		entry.Error = err.Error()
+		entry.Error = runtime.RedactSecrets(err.Error())
 		return entry
 	}
 	entry.Status = "ok"
 	entry.Subscription = report.Subscription
 	entry.Groups = report.Groups
 	entry.ResetCredits = report.ResetCredits
+	entry.Note = report.Note
 	return entry
 }
 
@@ -134,6 +144,11 @@ func writeUsageEntries(writer io.Writer, entries []usageEntry, color bool) error
 					return err
 				}
 			}
+			if entry.Note != "" {
+				if _, err := fmt.Fprintf(writer, "  %s\n", colorize(color, ansiDim, entry.Note)); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil
@@ -144,16 +159,73 @@ func formatUsageWindowLine(w runtime.UsageWindow, color bool) string {
 	if label == "" {
 		label = w.Window
 	}
-	pct := fmt.Sprintf("%.0f%% left (%.0f%% used)", w.RemainingPercent, w.UsedPercent)
-	pctColor := ansiGreen
-	if w.RemainingPercent <= 15 {
-		pctColor = ansiRed
-	} else if w.RemainingPercent <= 40 {
-		pctColor = ansiYellow
+	var valueText string
+	valueColor := ansiGreen
+	switch {
+	case w.Disabled:
+		valueText = "disabled"
+		valueColor = ansiDim
+	case w.Unlimited:
+		valueText = "unlimited"
+	case w.RemainingAmount != nil:
+		remStr := formatAmountWithUnit(*w.RemainingAmount, w.Unit)
+		if w.LimitAmount != nil && *w.LimitAmount > 0 {
+			limitStr := formatAmountWithUnit(*w.LimitAmount, w.Unit)
+			if w.RemainingPercent != nil {
+				valueText = fmt.Sprintf("%s / %s left (%.0f%%)", remStr, limitStr, *w.RemainingPercent)
+				if *w.RemainingPercent <= 15 {
+					valueColor = ansiRed
+				} else if *w.RemainingPercent <= 40 {
+					valueColor = ansiYellow
+				}
+			} else {
+				valueText = fmt.Sprintf("%s / %s left", remStr, limitStr)
+			}
+		} else {
+			valueText = fmt.Sprintf("%s left", remStr)
+			if *w.RemainingAmount <= 0 {
+				valueColor = ansiRed
+			}
+		}
+	case w.UsedAmount != nil:
+		valueText = fmt.Sprintf("%s used", formatAmountWithUnit(*w.UsedAmount, w.Unit))
+		valueColor = ansiDim
+	case w.RemainingPercent != nil:
+		usedPct := 100 - *w.RemainingPercent
+		if w.UsedPercent != nil {
+			usedPct = *w.UsedPercent
+		}
+		valueText = fmt.Sprintf("%.0f%% left (%.0f%% used)", *w.RemainingPercent, usedPct)
+		if *w.RemainingPercent <= 15 {
+			valueColor = ansiRed
+		} else if *w.RemainingPercent <= 40 {
+			valueColor = ansiYellow
+		}
+	default:
+		valueText = "—"
+		valueColor = ansiDim
 	}
-	line := fmt.Sprintf("%-28s %s", label, colorize(color, pctColor, pct))
+	line := fmt.Sprintf("%-28s %s", label, colorize(color, valueColor, valueText))
 	if w.ResetsAt != "" {
 		line += " " + colorize(color, ansiDim, "· resets "+w.ResetsAt)
 	}
 	return line
+}
+
+func formatAmountWithUnit(amount float64, unit string) string {
+	switch strings.ToUpper(strings.TrimSpace(unit)) {
+	case "USD":
+		return fmt.Sprintf("$%.2f", amount)
+	case "CNY", "RMB":
+		return fmt.Sprintf("¥%.2f", amount)
+	case "EUR":
+		return fmt.Sprintf("€%.2f", amount)
+	case "":
+		return fmt.Sprintf("%.2f", amount)
+	default:
+		if amount == float64(int64(amount)) {
+			return fmt.Sprintf("%.0f %s", amount, unit)
+		}
+		return fmt.Sprintf("%.2f %s", amount, unit)
+	}
 }

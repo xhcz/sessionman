@@ -5,12 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
-	"sync"
 
 	"github.com/xhcz/sessionman/internal/agentparams"
-	"github.com/xhcz/sessionman/internal/fslink"
-	"github.com/xhcz/sessionman/internal/hookmount"
 	"github.com/xhcz/sessionman/internal/nativedirs"
 	"github.com/xhcz/sessionman/internal/presets"
 	"github.com/xhcz/sessionman/internal/runtime"
@@ -180,38 +176,42 @@ func (a App) presetHome() string {
 	return a.Hooks.Home
 }
 
-func (a App) injectClaudeSessionMan(request *runtime.RunRequest) error {
+func injectBuiltinMCP(agent string, request *runtime.RunRequest) error {
+	switch agent {
+	case "pi":
+		// Session tracking uses the same extension even when MCP is disabled.
+		request.PiTrackSession = true
+	case "claude", "codex":
+	default:
+		return nil
+	}
+	return addBuiltinMCP(agent, request)
+}
+
+func addBuiltinMCP(agent string, request *runtime.RunRequest) error {
+	if !agentparams.BuiltinMCPEnabled() || (agent != "agy" && nativedirs.HasSessionManMCP(agent, nativedirs.Cached(agent))) {
+		return nil
+	}
+	if _, exists := request.MCP.Servers["sessionman"]; exists {
+		return nil
+	}
 	executable, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	mountSessionMan(request, agentparams.MCPServer{Command: executable, Args: []string{"mcp", "serve"}, Env: outerOwnerEnv()})
-	request.Flags = append([]string{"--allowedTools", "mcp__sessionman__StartExternalSubagent", "mcp__sessionman__SendExternalSubagentMessage", "mcp__sessionman__StopExternalSubagent", "mcp__sessionman__ListExternalSubagentSessions", "mcp__sessionman__TrimExternalSubagent"}, request.Flags...)
-
-	return nil
-}
-
-func injectPiSessionMan(home string, request *runtime.RunRequest, write bool) error {
-	path := subagents.PiBridgePath(home)
-	if write {
-		if err := subagents.WritePiBridge(path); err != nil {
-			return err
+	env := outerOwnerEnv()
+	if home := os.Getenv("SM_SUBAGENT_HOME"); home != "" {
+		env["SM_SUBAGENT_HOME"] = home
+	}
+	if agent == "pi" {
+		env["SM_DELEGATION_DEPTH"] = os.Getenv("SM_DELEGATION_DEPTH")
+		if env["SM_DELEGATION_DEPTH"] == "" {
+			env["SM_DELEGATION_DEPTH"] = "0"
 		}
 	}
-	request.Flags = append(request.Flags, "--extension", path)
+	builtin := agentparams.MCPServer{Command: executable, Args: []string{"mcp", "serve"}, Env: env, Builtin: true}
+	request.MCP = agentparams.MergeMCP(agentparams.MCPConfig{Servers: map[string]agentparams.MCPServer{"sessionman": builtin}}, request.MCP)
 	return nil
-}
-
-func injectCodexSessionMan(request *runtime.RunRequest) {
-	bin, err := os.Executable()
-	if err != nil {
-		return
-	}
-	server := agentparams.MCPServer{Command: bin, Args: []string{"mcp", "serve"}, Env: outerOwnerEnv()}
-	if subHome := os.Getenv("SM_SUBAGENT_HOME"); subHome != "" {
-		server.Env["SM_SUBAGENT_HOME"] = subHome
-	}
-	mountSessionMan(request, server)
 }
 
 func outerOwnerEnv() map[string]string {
@@ -227,193 +227,18 @@ func outerOwnerEnv() map[string]string {
 		}
 		return env
 	}
+	if value, ok := os.LookupEnv(subagents.ExternalEventsEnv); ok {
+		env[subagents.ExternalEventsEnv] = value
+	}
+	if lease := os.Getenv("SM_SUBAGENT_OWNER_LEASE"); lease != "" {
+		env["SM_SUBAGENT_OWNER_LEASE"] = lease
+		for _, name := range []string{"SM_SUBAGENT_OWNER_ID", "SM_SUBAGENT_OWNER_LEASE_TTL"} {
+			if value := os.Getenv(name); value != "" {
+				env[name] = value
+			}
+		}
+	}
 	env["SM_OUTER_OWNER_ID"] = ensureOuterOwner()
 	env["SM_OUTER_OWNER_PID"] = fmt.Sprint(os.Getpid())
 	return env
-}
-
-func mountSessionMan(request *runtime.RunRequest, server agentparams.MCPServer) {
-	servers := make(map[string]agentparams.MCPServer, len(request.MCP.Servers)+1)
-	for name, existing := range request.MCP.Servers {
-		servers[name] = existing
-	}
-	servers["sessionman"] = server
-	request.MCP.Servers = servers
-}
-
-const agyPluginOwner = "sessionman native agy plugin\n"
-
-// injectAgySessionMan mounts SessionMan's agy plugin via a symlink at
-// ~/.gemini/config/plugins/sessionman when SM_CONFIG_DIR is unset, and returns
-// a release function that unlinks it once the last sm agy session exits.
-func injectAgySessionMan(home string, write bool, roleHook ...bool) (func(), error) {
-	noop := func() {}
-	if !write || nativedirs.FromEnv().ConfigDir != "" {
-		return noop, nil
-	}
-	executable, err := os.Executable()
-	if err != nil {
-		return noop, err
-	}
-	includeRole := len(roleHook) > 0 && roleHook[0]
-	files, err := hookmount.AgyPluginWithRole(executable, nil, includeRole)
-	if err != nil {
-		return noop, err
-	}
-	stateDir := filepath.Join(home, ".local", "state", "sessionman", "agy-plugin")
-	pluginDir := filepath.Join(stateDir, "plugin")
-	leasesDir := filepath.Join(stateDir, "leases")
-	lockPath := filepath.Join(stateDir, "lock")
-	linkPath := filepath.Join(home, ".gemini", "config", "plugins", "sessionman")
-
-	var leaseFile *os.File
-	var leasePath string
-	err = withAgyPluginLock(lockPath, func() error {
-		if err := writeAgyPluginFiles(pluginDir, files); err != nil {
-			return err
-		}
-		if err := ensureAgyPluginLink(linkPath, pluginDir); err != nil {
-			return err
-		}
-		if err := os.MkdirAll(leasesDir, 0o700); err != nil {
-			return err
-		}
-		f, err := os.CreateTemp(leasesDir, fmt.Sprintf("%d-*.lease", os.Getpid()))
-		if err != nil {
-			return err
-		}
-		if !tryLockAgyPluginFile(f) {
-			_ = f.Close()
-			_ = os.Remove(f.Name())
-			return fmt.Errorf("lock agy plugin lease %s", f.Name())
-		}
-		leaseFile = f
-		leasePath = f.Name()
-		return nil
-	})
-	if err != nil {
-		return noop, err
-	}
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			releaseLease := func() {
-				if leaseFile != nil {
-					unlockAgyPluginFile(leaseFile)
-					_ = leaseFile.Close()
-					leaseFile = nil
-				}
-			}
-			defer releaseLease()
-			_ = withAgyPluginLock(lockPath, func() error {
-				releaseLease()
-				_ = os.Remove(leasePath)
-				if countLiveAgyLeases(leasesDir) == 0 {
-					if owned, err := fslink.PointsTo(linkPath, pluginDir); err == nil && owned {
-						_ = os.Remove(linkPath)
-					}
-				}
-				return nil
-			})
-		})
-	}, nil
-}
-
-func withAgyPluginLock(lockPath string, fn func() error) error {
-	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	if err := lockAgyPluginFile(f); err != nil {
-		return err
-	}
-	defer unlockAgyPluginFile(f)
-	return fn()
-}
-
-func writeAgyPluginFiles(pluginDir string, files map[string][]byte) error {
-	if err := os.MkdirAll(pluginDir, 0o700); err != nil {
-		return err
-	}
-	for name, data := range files {
-		f, err := os.CreateTemp(pluginDir, ".sessionman-")
-		if err != nil {
-			return err
-		}
-		tmp := f.Name()
-		if _, err = f.Write(data); err == nil {
-			err = f.Close()
-		} else {
-			_ = f.Close()
-		}
-		if err == nil {
-			err = os.Rename(tmp, filepath.Join(pluginDir, name))
-		}
-		_ = os.Remove(tmp)
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func ensureAgyPluginLink(linkPath, pluginDir string) error {
-	state, err := fslink.Inspect(linkPath)
-	if err != nil {
-		return err
-	}
-	switch state.Kind {
-	case fslink.Link:
-		if state.Targets(pluginDir) {
-			return nil
-		}
-	case fslink.Real:
-		data, err := os.ReadFile(filepath.Join(linkPath, ".sessionman-owned"))
-		if err == nil && string(data) == agyPluginOwner {
-			if err := os.RemoveAll(linkPath); err != nil {
-				return err
-			}
-			return fslink.Create(pluginDir, linkPath)
-		}
-	case fslink.Missing:
-		if err := os.MkdirAll(filepath.Dir(linkPath), 0o700); err != nil {
-			return err
-		}
-		return fslink.Create(pluginDir, linkPath)
-	}
-	return fmt.Errorf("refusing to overwrite non-SessionMan plugin %s", linkPath)
-}
-
-func countLiveAgyLeases(leasesDir string) int {
-	entries, err := os.ReadDir(leasesDir)
-	if err != nil {
-		return 0
-	}
-	live := 0
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".lease") {
-			continue
-		}
-		path := filepath.Join(leasesDir, entry.Name())
-		f, err := os.OpenFile(path, os.O_RDWR, 0)
-		if err != nil {
-			if !os.IsNotExist(err) {
-				live++
-			}
-			continue
-		}
-		if tryLockAgyPluginFile(f) {
-			unlockAgyPluginFile(f)
-			_ = f.Close()
-			_ = os.Remove(path)
-			continue
-		}
-		_ = f.Close()
-		live++
-	}
-	return live
 }

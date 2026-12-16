@@ -2,6 +2,7 @@ package subagents
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 )
@@ -143,26 +144,57 @@ func TestContextNotifyStep(t *testing.T) {
 		wantPct   int
 	}{
 		{0, 25000, 0, 0},
-		{24999, 25000, 0, 0},
-		{25000, 25000, 1, 100},
-		{29999, 25000, 1, 100},
-		{30000, 25000, 2, 120},
-		{34999, 25000, 2, 120},
-		{35000, 25000, 3, 140},
-		{50000, 25000, 6, 200},
-		{25000, 0, 0, 0},
+		{25000, 25000, 0, 0},
+		{29750, 25000, 0, 0},
+		{29999, 25000, 0, 0},
+		{30000, 25000, 1, 120},
+		{74999, 25000, 1, 120},
+		{75000, 25000, 2, 300},
+		{87500, 25000, 2, 300},
+		{249999, 25000, 2, 300},
+		{250000, 25000, 3, 1000},
+		{300000, 25000, 3, 1000},
+		{375000, 25000, 3, 1000},
 		{100000, 0, 0, 0},
 		{10000, -1, 0, 0},
-		{9999, 10000, 0, 0},
-		{10000, 10000, 1, 100},
-		{11999, 10000, 1, 100},
-		{12000, 10000, 2, 120},
-		{14000, 10000, 3, 140},
+		{121, 101, 0, 0},
+		{122, 101, 1, 120},
+		{math.MinInt, 1, 0, 0},
+		{math.MaxInt, math.MaxInt, 0, 0},
+		{math.MaxInt/6*6 - 1, math.MaxInt / 6 * 5, 0, 0},
+		{math.MaxInt / 6 * 6, math.MaxInt / 6 * 5, 1, 120},
+		{math.MaxInt, math.MaxInt / 3, 2, 300},
+		{math.MaxInt, 1, 3, 1000},
 	}
 	for _, tc := range tests {
 		step, pct := ContextNotifyStep(tc.tokens, tc.threshold)
 		if step != tc.wantStep || pct != tc.wantPct {
 			t.Errorf("ContextNotifyStep(%d, %d) = (%d, %d), want (%d, %d)", tc.tokens, tc.threshold, step, pct, tc.wantStep, tc.wantPct)
+		}
+	}
+}
+
+func TestContextUsagePercent(t *testing.T) {
+	tests := []struct {
+		tokens    int
+		threshold int
+		want      int
+	}{
+		{0, 25000, 0},
+		{-1, 25000, 0},
+		{25000, 0, 0},
+		{25000, -1, 0},
+		{25000, 25000, 100},
+		{30000, 25000, 120},
+		{75000, 25000, 300},
+		{250000, 25000, 1000},
+		{math.MaxInt, math.MaxInt, 100},
+		{math.MaxInt, math.MaxInt / 3, 300},
+		{math.MaxInt, 1, math.MaxInt},
+	}
+	for _, tc := range tests {
+		if got := ContextUsagePercent(tc.tokens, tc.threshold); got != tc.want {
+			t.Errorf("ContextUsagePercent(%d, %d) = %d, want %d", tc.tokens, tc.threshold, got, tc.want)
 		}
 	}
 }

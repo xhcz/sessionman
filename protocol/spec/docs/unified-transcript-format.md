@@ -1,19 +1,12 @@
 # Unified Transcript Format 2.0
 
 The unified transcript format normalizes agent conversation histories from
-multiple providers into a single portable structure. This repository is the
-protocol's home: the specification (this document), the machine-readable JSON
-Schema, and the reference implementations.
+multiple providers into a single portable structure. SessionMan maintains the
+specification, schema, Go implementation, and conformance fixtures together.
 
 - Normative schema: [`schema/unified-transcript.schema.json`](../schema/unified-transcript.schema.json)
-- Go implementation: [`go/`](../../go) (`github.com/sessionman/sessionman-protocol/go`)
-- TypeScript implementation: [`typescript/src/`](../../typescript/src) (npm package `sessionman-protocol`)
+- Go implementation: [`transcript/`](../../transcript) (`github.com/xhcz/sessionman/protocol/transcript`)
 - Shared conformance fixtures: [`fixtures/`](../fixtures)
-
-Consumers (SessionMan, Someone Harness, …) import an implementation from this
-repository; they do not define their own transcript shapes. Format changes land
-here first — spec + schema + both implementations + fixtures in one commit —
-then consumers upgrade their pinned version.
 
 ## Design principles
 

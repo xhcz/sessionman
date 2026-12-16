@@ -115,11 +115,11 @@ func (m *hookMount) mount(ad *AgentDirs, agent, home, configSource string) error
 
 // mountAgy writes sm's agy plugin into the composed gemini root; the MCP
 // registration and interactive role hook are present with or without user hooks.
-func (m *hookMount) mountAgy(ad *AgentDirs, geminiDir string) error {
+func (m *hookMount) mountAgy(ad *AgentDirs, geminiDir string, role, builtin bool) error {
 	if m == nil {
 		return nil
 	}
-	files, err := hookmount.AgyPluginWithRole(m.executable, m.hooks, true)
+	files, err := hookmount.AgyPluginWithRole(m.executable, m.hooks, role, builtin)
 	if err != nil {
 		return err
 	}

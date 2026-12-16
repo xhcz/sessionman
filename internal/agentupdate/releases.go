@@ -19,15 +19,14 @@ import (
 	platform "runtime"
 	"strings"
 
+	"github.com/xhcz/sessionman/internal/clibin"
 	"github.com/xhcz/sessionman/internal/runtime"
 )
-
-const piPackage = "@earendil-works/pi-coding-agent"
 
 func (s Service) latest(ctx context.Context, agent string) (Release, error) {
 	switch agent {
 	case "pi":
-		return s.latestNPM(ctx, piPackage)
+		return s.piRelease(ctx, "")
 	case "claude":
 		return s.latestClaude(ctx)
 	case "codex":
@@ -37,18 +36,6 @@ func (s Service) latest(ctx context.Context, agent string) (Release, error) {
 	default:
 		return Release{}, fmt.Errorf("unsupported agent %q", agent)
 	}
-}
-
-func (s Service) latestNPM(ctx context.Context, pkg string) (Release, error) {
-	data, err := s.fetch(ctx, "https://registry.npmjs.org/"+pkg+"/latest", 4<<20, true)
-	if err != nil {
-		return Release{}, err
-	}
-	var release Release
-	if err := json.Unmarshal(data, &release); err != nil {
-		return Release{}, err
-	}
-	return release, nil
 }
 
 func (s Service) latestClaude(ctx context.Context) (Release, error) {
@@ -92,16 +79,47 @@ func (s Service) latestClaude(ctx context.Context) (Release, error) {
 	}, nil
 }
 
+func assetSHA256(name, digest string) (string, error) {
+	value, ok := strings.CutPrefix(digest, "sha256:")
+	checksum, err := hex.DecodeString(value)
+	if !ok || err != nil || len(checksum) != sha256.Size {
+		return "", fmt.Errorf("invalid digest for %s", name)
+	}
+	return value, nil
+}
+
 func (s Service) latestCodex(ctx context.Context) (Release, error) {
-	release, err := s.latestNPM(ctx, "@openai/codex")
+	var info struct {
+		Tag    string `json:"tag_name"`
+		Assets []struct {
+			Name, Digest string
+		} `json:"assets"`
+	}
+	data, err := s.fetch(ctx, "https://api.github.com/repos/openai/codex/releases/latest", 2<<20, false)
 	if err != nil {
 		return Release{}, err
 	}
-	assetURL, err := codexReleaseURL(release.Version)
+	if err := json.Unmarshal(data, &info); err != nil {
+		return Release{}, err
+	}
+	version := strings.TrimPrefix(info.Tag, "rust-v")
+	if _, err := clibin.StableVersion(version); err != nil {
+		return Release{}, err
+	}
+	asset, err := codexReleaseURL(version)
 	if err != nil {
 		return Release{}, err
 	}
-	release.URL = assetURL
+	release := Release{Version: version, URL: asset}
+	if platform.GOOS == "windows" {
+		for _, a := range info.Assets {
+			if a.Name == filepath.Base(asset) {
+				release.SHA256, err = assetSHA256(a.Name, a.Digest)
+				return release, err
+			}
+		}
+		return Release{}, fmt.Errorf("missing Codex Windows package or SHA256 for %s", version)
+	}
 	return release, nil
 }
 
@@ -166,26 +184,6 @@ func (s Service) stage(ctx context.Context, agent string, release Release, dir s
 	}
 }
 
-func (s Service) stagePi(ctx context.Context, release Release, dir string) (string, error) {
-	npmExe := resolveNPMExecutable()
-	plan := runtime.CommandPlan{
-		Executable: npmExe,
-		Args:       []string{"install", "--global", "--prefix", dir, "--registry=https://registry.npmjs.org", "--engine-strict", "--no-audit", "--no-fund", piPackage + "@" + release.Version},
-		Env:        map[string]string{"NPM_CONFIG_UPDATE_NOTIFIER": "false"},
-	}
-	if npmDir := filepath.Dir(npmExe); npmDir != "." && npmDir != "" {
-		plan.Env["PATH"] = npmDir + string(os.PathListSeparator) + os.Getenv("PATH")
-	}
-	result, err := s.Runner.Execute(ctx, plan, runtime.ExecuteOptions{CancelProcessGroup: true})
-	if err != nil {
-		return "", fmt.Errorf("install pi: %w: %s", err, runtime.RedactSecrets(result.Stderr))
-	}
-	if platform.GOOS == "windows" {
-		return filepath.Join(dir, "pi.cmd"), nil
-	}
-	return filepath.Join(dir, "bin", "pi"), nil
-}
-
 func (s Service) stageClaude(ctx context.Context, release Release, dir string) (string, error) {
 	data, err := s.fetch(ctx, release.URL, 1<<30, false)
 	if err != nil {
@@ -203,6 +201,20 @@ func (s Service) stageCodex(ctx context.Context, release Release, dir string) (s
 	if err != nil {
 		return "", err
 	}
+	if platform.GOOS == "windows" {
+		if !strings.EqualFold(fmt.Sprintf("%x", sha256.Sum256(data)), release.SHA256) {
+			return "", fmt.Errorf("Codex package SHA256 mismatch")
+		}
+		// Keep the package layout. The Windows sandbox and execution helpers
+		// are sibling resources of the native CLI.
+		cmd := exec.CommandContext(ctx, "tar.exe", "-xzf", "-", "-C", dir)
+		cmd.Stdin = bytes.NewReader(data)
+		clibin.Background(cmd)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return "", fmt.Errorf("unpack Codex: %w: %s", err, out)
+		}
+		return filepath.Join(dir, "bin", "codex.exe"), nil
+	}
 	if strings.HasSuffix(strings.SplitN(release.URL, "?", 2)[0], ".tar.gz") {
 		extracted, err := extractTarGzBinary(data, func(name string) bool {
 			base := filepath.Base(name)
@@ -217,7 +229,8 @@ func (s Service) stageCodex(ctx context.Context, release Release, dir string) (s
 }
 
 func (s Service) stageAGY(ctx context.Context, release Release, dir string) (string, error) {
-	data, err := s.fetch(ctx, release.URL, 256<<20, false)
+	// The Windows executable exceeds 256 MiB before staging.
+	data, err := s.fetch(ctx, release.URL, 512<<20, false)
 	if err != nil {
 		return "", err
 	}
@@ -320,43 +333,11 @@ func codexReleaseURL(version string) (string, error) {
 	case "linux":
 		asset = fmt.Sprintf("codex-%s-unknown-linux-musl.tar.gz", arch)
 	case "windows":
-		asset = fmt.Sprintf("codex-%s-pc-windows-msvc.exe", arch)
+		asset = fmt.Sprintf("codex-package-%s-pc-windows-msvc.tar.gz", arch)
 	default:
 		return "", fmt.Errorf("unsupported OS %s", platform.GOOS)
 	}
 	return fmt.Sprintf("https://github.com/openai/codex/releases/download/rust-v%s/%s", version, asset), nil
-}
-
-func resolveNPMExecutable() string {
-	if path, err := exec.LookPath("npm"); err == nil {
-		return path
-	}
-	if platform.GOOS == "windows" {
-		if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
-			candidate := filepath.Join(localAppData, "sessionman", "node", "npm.cmd")
-			if _, err := os.Stat(candidate); err == nil {
-				return candidate
-			}
-		}
-		return "npm"
-	}
-	dataHome := os.Getenv("XDG_DATA_HOME")
-	if dataHome == "" {
-		home := os.Getenv("HOME")
-		if home == "" {
-			home, _ = os.UserHomeDir()
-		}
-		if home != "" {
-			dataHome = filepath.Join(home, ".local", "share")
-		}
-	}
-	if dataHome != "" {
-		candidate := filepath.Join(dataHome, "sessionman", "node", "bin", "npm")
-		if _, err := os.Stat(candidate); err == nil {
-			return candidate
-		}
-	}
-	return "npm"
 }
 
 func (s Service) probeLog(path, output string, err error) {

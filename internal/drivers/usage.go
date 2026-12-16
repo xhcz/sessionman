@@ -3,6 +3,7 @@ package drivers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -27,16 +28,16 @@ func (ClaudeUsage) Usage(ctx context.Context, runner runtime.Runner) (runtime.Us
 		UnsetEnv:   []string{"CLAUDECODE"},
 		Agent:      "claude",
 	}
-	res, execErr := runner.Execute(commandCtx, plan, runtime.ExecuteOptions{})
-	if execErr != nil && strings.TrimSpace(res.Stdout) == "" {
-		return runtime.UsageReport{}, fmt.Errorf("read Claude usage: %w", execErr)
+	res, execErr := runner.Execute(commandCtx, plan, runtime.ExecuteOptions{SkipNativeDirs: true})
+	if execErr != nil {
+		return runtime.UsageReport{}, fmt.Errorf("read Claude usage: %w", probeFailure(res, execErr))
 	}
-	return parseClaudeUsageOutput(res.Stdout, execErr)
+	return parseClaudeUsageOutput(res.Stdout)
 }
 
-var claudeUsageLinePattern = regexp.MustCompile(`^(.+?):\s*(\d+(?:\.\d+)?)%\s+used(?:\s*·\s*resets\s+(.+))?$`)
+var claudeUsageLinePattern = regexp.MustCompile(`^(.+?):\s*(\d+(?:\.\d+)?)%\s+used(?:\s*·[^·]+)*?(?:\s*·\s*resets\s+(.+))?$`)
 
-func parseClaudeUsageOutput(stdout string, execErr error) (runtime.UsageReport, error) {
+func parseClaudeUsageOutput(stdout string) (runtime.UsageReport, error) {
 	var envelope struct {
 		IsError      bool   `json:"is_error"`
 		Subtype      string `json:"subtype"`
@@ -44,9 +45,7 @@ func parseClaudeUsageOutput(stdout string, execErr error) (runtime.UsageReport, 
 		LocalCommand string `json:"local_command"`
 	}
 	if err := json.Unmarshal([]byte(stdout), &envelope); err != nil {
-		if execErr != nil {
-			return runtime.UsageReport{}, fmt.Errorf("read Claude usage: %w", execErr)
-		}
+
 		return runtime.UsageReport{}, fmt.Errorf("parse Claude /usage JSON: %w", err)
 	}
 	if envelope.IsError || (envelope.Subtype != "" && envelope.Subtype != "success") {
@@ -78,13 +77,13 @@ func parseClaudeUsageOutput(stdout string, execErr error) (runtime.UsageReport, 
 		windows = append(windows, runtime.UsageWindow{
 			Name:             name,
 			Window:           inferClaudeWindow(name),
-			UsedPercent:      used,
-			RemainingPercent: remaining,
+			UsedPercent:      floatPtr(used),
+			RemainingPercent: floatPtr(remaining),
 			ResetsAt:         resetsAt,
 		})
 	}
 	if len(windows) == 0 {
-		return runtime.UsageReport{}, fmt.Errorf("parse Claude /usage: no usage windows found in native output")
+		return runtime.UsageReport{}, fmt.Errorf("parse Claude /usage: no subscription usage windows in native response: %s", runtime.RedactSecrets(strings.TrimSpace(envelope.Result)))
 	}
 	return runtime.UsageReport{
 		Agent:     "claude",
@@ -105,7 +104,7 @@ func inferClaudeWindow(name string) string {
 	}
 }
 
-// AGYUsage reads Antigravity usage via `agy -p=/usage --output-format json`.
+// AGYUsage reads Antigravity usage via `agy usage --json`.
 type AGYUsage struct{}
 
 func (AGYUsage) Usage(ctx context.Context, runner runtime.Runner) (runtime.UsageReport, error) {
@@ -113,17 +112,23 @@ func (AGYUsage) Usage(ctx context.Context, runner runtime.Runner) (runtime.Usage
 	defer cancel()
 	plan := runtime.CommandPlan{
 		Executable: "agy",
-		Args:       []string{"-p=/usage", "--output-format", "json"},
+		Args:       []string{"usage", "--json"},
 		Agent:      "agy",
 	}
-	res, execErr := runner.Execute(commandCtx, plan, runtime.ExecuteOptions{})
-	if execErr != nil && strings.TrimSpace(res.Stdout) == "" {
-		return runtime.UsageReport{}, fmt.Errorf("read Antigravity usage: %w", execErr)
+	// Auth/quota queries must read the user's native agy app data directory (matching
+	// AGYModels.ListModels and auth login) so file-backed token fallbacks stay visible
+	// and agy does not block trying to start an interactive OAuth flow.
+	res, execErr := runner.Execute(commandCtx, plan, runtime.ExecuteOptions{SkipNativeDirs: true})
+	if execErr != nil {
+		if errors.Is(commandCtx.Err(), context.DeadlineExceeded) {
+			return runtime.UsageReport{}, fmt.Errorf("read Antigravity usage: timed out after %s", usageQueryTimeout)
+		}
+		return runtime.UsageReport{}, fmt.Errorf("read Antigravity usage: %w", probeFailure(res, execErr))
 	}
-	return parseAGYUsageOutput(res.Stdout, execErr)
+	return parseAGYUsageOutput(res.Stdout)
 }
 
-func parseAGYUsageOutput(stdout string, execErr error) (runtime.UsageReport, error) {
+func parseAGYUsageOutput(stdout string) (runtime.UsageReport, error) {
 	var payload struct {
 		Status  string `json:"status"`
 		Command struct {
@@ -135,6 +140,7 @@ func parseAGYUsageOutput(stdout string, execErr error) (runtime.UsageReport, err
 						ID                string  `json:"id"`
 						Name              string  `json:"name"`
 						Window            string  `json:"window"`
+						Disabled          bool    `json:"disabled"`
 						RemainingFraction float64 `json:"remaining_fraction"`
 						ResetTime         string  `json:"reset_time"`
 					} `json:"buckets"`
@@ -143,9 +149,7 @@ func parseAGYUsageOutput(stdout string, execErr error) (runtime.UsageReport, err
 		} `json:"command"`
 	}
 	if err := json.Unmarshal([]byte(stdout), &payload); err != nil {
-		if execErr != nil {
-			return runtime.UsageReport{}, fmt.Errorf("read Antigravity usage: %w", execErr)
-		}
+
 		return runtime.UsageReport{}, fmt.Errorf("parse Antigravity /usage JSON: %w", err)
 	}
 	if payload.Status != "" && payload.Status != "SUCCESS" {
@@ -155,14 +159,18 @@ func parseAGYUsageOutput(stdout string, execErr error) (runtime.UsageReport, err
 	for _, g := range payload.Command.Data.Groups {
 		windows := make([]runtime.UsageWindow, 0, len(g.Buckets))
 		for _, b := range g.Buckets {
+			if b.Disabled {
+				windows = append(windows, runtime.UsageWindow{ID: b.ID, Name: b.Name, Window: b.Window, Disabled: true})
+				continue
+			}
 			remaining := clampPercent(roundPercent(b.RemainingFraction * 100))
 			used := clampPercent(roundPercent(100 - remaining))
 			windows = append(windows, runtime.UsageWindow{
 				ID:               b.ID,
 				Name:             b.Name,
 				Window:           b.Window,
-				UsedPercent:      used,
-				RemainingPercent: remaining,
+				UsedPercent:      floatPtr(used),
+				RemainingPercent: floatPtr(remaining),
 				ResetsAt:         b.ResetTime,
 			})
 		}
@@ -251,8 +259,8 @@ func parseCodexRateLimitsResponse(raw []byte) (runtime.UsageReport, error) {
 		windows = append(windows, runtime.UsageWindow{
 			Name:             displayName,
 			Window:           windowTag,
-			UsedPercent:      used,
-			RemainingPercent: remaining,
+			UsedPercent:      floatPtr(used),
+			RemainingPercent: floatPtr(remaining),
 			ResetsAt:         resetsAt,
 		})
 	}
@@ -300,4 +308,8 @@ func clampPercent(v float64) float64 {
 		return 100
 	}
 	return v
+}
+
+func floatPtr(v float64) *float64 {
+	return &v
 }

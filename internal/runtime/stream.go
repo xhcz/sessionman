@@ -22,6 +22,7 @@ type Stream struct {
 
 	waitOnce sync.Once
 	waitErr  error
+	cleanup  func()
 
 	writeMu     sync.Mutex
 	stderrMu    sync.Mutex
@@ -65,9 +66,21 @@ func (r ExecRunner) StartStream(plan CommandPlan) (*Stream, error) {
 	if err := prepareAgent(&plan); err != nil {
 		return nil, err
 	}
+	cleanup, err := prepareClaudeMCP(&plan)
+	if err != nil {
+		return nil, err
+	}
+	started := false
+	defer func() {
+		if !started {
+			cleanup()
+		}
+	}()
 	cmd := exec.Command(plan.Executable, plan.Args...)
 	cmd.Dir = plan.Cwd
-	cmd.Env = mergeEnvironment(os.Environ(), plan.Env, plan.UnsetEnv)
+	if err := setCommandEnvironment(cmd, plan); err != nil {
+		return nil, err
+	}
 	// cmd.Cancel needs a command context, so the stream sets only the process group here
 	// and kills the group itself.
 	configureOwnProcessGroup(cmd)
@@ -88,12 +101,14 @@ func (r ExecRunner) StartStream(plan CommandPlan) (*Stream, error) {
 		return nil, fmt.Errorf("create external command %s stderr capture: %w", plan.Executable, err)
 	}
 	cmd.Stderr = stderr
-	if err := cmd.Start(); err != nil {
+	closeTree, err := startStreamProcess(cmd, plan.OwnProcessTree)
+	if err != nil {
 		_ = stderr.Close()
 		_ = os.Remove(stderr.Name())
 		return nil, fmt.Errorf("start external command %s: %w", plan.Executable, err)
 	}
-	s := &Stream{cmd: cmd, stdin: stdin, lines: make(chan string, 64), stderr: stderr, debug: r.Debug, log: r.Log}
+	started = true
+	s := &Stream{cleanup: cleanup, customKill: closeTree, cmd: cmd, stdin: stdin, lines: make(chan string, 64), stderr: stderr, debug: r.Debug, log: r.Log}
 	if s.debug {
 		data, _ := json.Marshal(map[string]any{"event": "stream_start", "input": redactPlan(plan), "pid": cmd.Process.Pid})
 		fmt.Fprintln(s.log, string(data))
@@ -161,6 +176,10 @@ func (s *Stream) Wait() error {
 			return
 		}
 		s.waitErr = s.cmd.Wait()
+		s.cleanup()
+		if s.customKill != nil {
+			s.customKill()
+		}
 		s.stderrMu.Lock()
 		s.stderrFinal = s.readStderrLocked()
 		_ = s.stderr.Close()

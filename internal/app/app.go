@@ -14,7 +14,10 @@ import (
 	"strings"
 	"unicode"
 
+	transcript "github.com/xhcz/sessionman/protocol/transcript"
 	"github.com/xhcz/sessionman/internal/agentparams"
+	"github.com/xhcz/sessionman/internal/agentupdate"
+	"github.com/xhcz/sessionman/internal/clibin"
 	"github.com/xhcz/sessionman/internal/drivers"
 	"github.com/xhcz/sessionman/internal/hooks"
 	"github.com/xhcz/sessionman/internal/nativedirs"
@@ -22,11 +25,10 @@ import (
 	"github.com/xhcz/sessionman/internal/runtime"
 	"github.com/xhcz/sessionman/internal/sessions"
 	"github.com/xhcz/sessionman/internal/skills"
-	transcript "github.com/xhcz/sessionman/protocol/transcript"
 	"gopkg.in/yaml.v3"
 )
 
-var Version = "0.25.6"
+var Version = "0.25.8"
 
 type App struct {
 	Registry   drivers.Registry
@@ -68,6 +70,12 @@ func New(debug bool, stdin io.Reader, stdout, stderr io.Writer) App {
 
 func (a App) Run(ctx context.Context, args []string) error {
 	presets.Migrate(a.presetHome())
+	// Report commands also accept the format after the command name.
+	if len(args) > 1 && (args[0] == "status" || args[0] == "usage" || (args[0] == "agent" && len(args) > 2 && args[1] == "list")) {
+		if last := args[len(args)-1]; last == "--json" || last == "--yaml" {
+			args = append([]string{last}, args[:len(args)-1]...)
+		}
+	}
 	output, args, err := parseOutputFormat(args)
 	if err != nil {
 		return err
@@ -115,6 +123,8 @@ func (a App) Run(ctx context.Context, args []string) error {
 		return nil
 	case "update":
 		return a.update(ctx, args[1:])
+	case "usage":
+		return a.authUsage(ctx, args[1:])
 	case "status":
 		return a.overview(ctx, args[1:])
 	case "agent":
@@ -190,12 +200,17 @@ func (a App) list(ctx context.Context, args []string) error {
 				status += " (" + item.Version + ")"
 			}
 		}
+		if item.Error != "" {
+			status += " (" + item.Error + ")"
+		}
 		fmt.Fprintf(a.Stdout, "%-10s %s\n", item.ID, status)
 	}
 	return nil
 }
 
 type agentShowResult struct {
+	VersionError string               `json:"version_error,omitempty" yaml:"version_error,omitempty"`
+	ModelsError  string               `json:"models_error,omitempty" yaml:"models_error,omitempty"`
 	ID           string               `json:"id" yaml:"id"`
 	Name         string               `json:"name" yaml:"name"`
 	Binary       string               `json:"binary" yaml:"binary"`
@@ -223,8 +238,9 @@ func (a App) agentShow(ctx context.Context, verb string, args []string) error {
 	}
 
 	path, pathErr := a.agentPath(ctx, agent.Binary)
-	if pathErr == nil {
-		result.Path = path
+	result.Path = path
+	if pathErr != nil && path != "" {
+		result.VersionError = runtime.RedactSecrets(pathErr.Error())
 	}
 
 	// Legacy alias: "which" outputs only the path
@@ -233,7 +249,7 @@ func (a App) agentShow(ctx context.Context, verb string, args []string) error {
 			return err
 		}
 		if pathErr != nil {
-			return fmt.Errorf("%s is not installed; run sm agent install %s", agent.Name, agent.ID)
+			return fmt.Errorf("locate %s: %w", agent.Name, pathErr)
 		}
 		fmt.Fprintln(a.Stdout, path)
 		return nil
@@ -247,6 +263,8 @@ func (a App) agentShow(ctx context.Context, verb string, args []string) error {
 	if hasCapability(agent.Capabilities, runtime.CapabilityModelList) {
 		if models, modelErr := agent.Models.ListModels(ctx, a.Runner); modelErr == nil {
 			result.Models = models
+		} else {
+			result.ModelsError = runtime.RedactSecrets(modelErr.Error())
 		}
 	}
 
@@ -312,10 +330,28 @@ func (a App) install(ctx context.Context, args []string) error {
 	if dryRun {
 		return writeStructured(a.Stdout, plan, a.structuredDefault())
 	}
-	if err := a.rejectStructuredNative("agent install", dryRun); err != nil {
-		return err
+	out := a.Stdout
+	if a.Output != OutputText {
+		out = a.Stderr
 	}
-	_, err = a.Runner.Execute(ctx, plan, runtime.ExecuteOptions{Interactive: true, Stdin: a.Stdin, Stdout: a.Stdout, Stderr: a.Stderr})
+	var installed clibin.Candidate
+	if item.ID == "pi" {
+		installed, err = (agentupdate.Service{Runner: a.Runner, Debug: a.debug, Log: a.Stderr}).InstallPi(ctx, version)
+	} else {
+		before := clibin.Snapshot(item.Binary)
+		_, err = a.Runner.Execute(ctx, plan, runtime.ExecuteOptions{Interactive: true, Stdin: a.Stdin, Stdout: out, Stderr: a.Stderr})
+		if err != nil {
+			return err
+		}
+		installed, err = clibin.Installed(ctx, item.Binary, version, before)
+	}
+	if err != nil {
+		return fmt.Errorf("verify installed %s: %w", item.ID, err)
+	}
+	if a.Output != OutputText {
+		return writeStructured(a.Stdout, installed, a.Output)
+	}
+	_, err = fmt.Fprintln(a.Stdout, installed.Path)
 	return err
 }
 
@@ -397,25 +433,8 @@ func (a App) runAgent(ctx context.Context, args []string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("working directory %s is not a directory", request.Cwd)
 	}
-	if agent.ID == "codex" {
-		injectCodexSessionMan(&request)
-	}
-	if agent.ID == "claude" {
-		if err := a.injectClaudeSessionMan(&request); err != nil {
-			return err
-		}
-	}
-	if agent.ID == "pi" {
-		if err := injectPiSessionMan(a.Sessions.HomeDir, &request, !dryRun); err != nil {
-			return err
-		}
-	}
-	if agent.ID == "agy" {
-		release, err := injectAgySessionMan(a.Sessions.HomeDir, !dryRun, request.SystemPrompt != "")
-		if err != nil {
-			return err
-		}
-		defer release()
+	if err := injectBuiltinMCP(agent.ID, &request); err != nil {
+		return err
 	}
 	plan, err := agent.Launch.PlanRun(request)
 	if err == nil {
@@ -431,7 +450,7 @@ func (a App) runAgent(ctx context.Context, args []string) error {
 		return err
 	}
 	if _, err := a.agentPath(ctx, agent.Binary); err != nil {
-		return fmt.Errorf("%s is not installed; run sm agent install %s", agent.Name, agent.ID)
+		return fmt.Errorf("locate %s: %w", agent.Name, err)
 	}
 	result, err := a.executeTrackedSession(ctx, plan, runtime.ExecuteOptions{Interactive: true, Stdin: a.Stdin, Stdout: a.Stdout, Stderr: a.Stderr}, "")
 	if err != nil {
@@ -469,7 +488,7 @@ func (a App) auth(ctx context.Context, args []string) error {
 			return a.writeAuthStatus(runtime.AuthStatus{Agent: agent.ID, Supported: false, Providers: []runtime.AuthProvider{}})
 		}
 		if _, err := a.agentPath(ctx, agent.Binary); err != nil {
-			return fmt.Errorf("%s is not installed; run sm agent install %s", agent.Name, agent.ID)
+			return fmt.Errorf("locate %s: %w", agent.Name, err)
 		}
 		status, err := agent.Auth.Status(ctx, a.Runner)
 		if err != nil {
@@ -504,12 +523,12 @@ func (a App) auth(ctx context.Context, args []string) error {
 		return err
 	}
 	if _, err := a.agentPath(ctx, agent.Binary); err != nil {
-		return fmt.Errorf("%s is not installed; run sm agent install %s", agent.Name, agent.ID)
+		return fmt.Errorf("locate %s: %w", agent.Name, err)
 	}
 	if plan.Instruction != "" {
 		fmt.Fprintln(a.Stderr, plan.Instruction)
 	}
-	options := runtime.ExecuteOptions{Interactive: true, Stdin: a.Stdin, Stdout: a.Stdout, Stderr: a.Stderr}
+	options := runtime.ExecuteOptions{Interactive: true, SkipNativeDirs: true, Stdin: a.Stdin, Stdout: a.Stdout, Stderr: a.Stderr}
 	var result runtime.CommandResult
 	if args[0] == "login" {
 		if executor, ok := agent.Auth.(drivers.LoginExecutor); ok {
@@ -517,6 +536,8 @@ func (a App) auth(ctx context.Context, args []string) error {
 		} else {
 			result, err = a.Runner.Execute(ctx, plan.Command, options)
 		}
+	} else if executor, ok := agent.Auth.(drivers.LogoutExecutor); ok {
+		result, err = executor.Logout(ctx, a.Runner, options)
 	} else {
 		result, err = a.Runner.Execute(ctx, plan.Command, options)
 	}
@@ -531,6 +552,7 @@ func (a App) authList(ctx context.Context, args []string) error {
 		return fmt.Errorf("usage: sm [--json|--yaml] auth list")
 	}
 	type authListEntry struct {
+		Error     string                 `json:"error,omitempty" yaml:"error,omitempty"`
 		Agent     string                 `json:"agent" yaml:"agent"`
 		Installed bool                   `json:"installed" yaml:"installed"`
 		Status    string                 `json:"status" yaml:"status"`
@@ -539,8 +561,13 @@ func (a App) authList(ctx context.Context, args []string) error {
 	var entries []authListEntry
 	for _, agent := range a.Registry.All() {
 		entry := authListEntry{Agent: agent.ID}
-		if _, err := a.agentPath(ctx, agent.Binary); err != nil {
+		if path, err := a.agentPath(ctx, agent.Binary); err != nil {
 			entry.Status = "not_installed"
+			if path != "" {
+				entry.Installed = true
+				entry.Status = "error"
+				entry.Error = runtime.RedactSecrets(err.Error())
+			}
 			entries = append(entries, entry)
 			continue
 		}
@@ -553,6 +580,7 @@ func (a App) authList(ctx context.Context, args []string) error {
 		status, err := agent.Auth.Status(ctx, a.Runner)
 		if err != nil {
 			entry.Status = "error"
+			entry.Error = runtime.RedactSecrets(err.Error())
 			entries = append(entries, entry)
 			continue
 		}
@@ -584,7 +612,7 @@ func (a App) authList(ctx context.Context, args []string) error {
 				fmt.Fprintln(a.Stdout, line)
 			}
 		} else {
-			fmt.Fprintf(a.Stdout, "%-10s %s\n", entry.Agent, entry.Status)
+			fmt.Fprintf(a.Stdout, "%-10s %s\n", entry.Agent, strings.TrimSpace(entry.Status+" "+entry.Error))
 		}
 	}
 	return nil
@@ -1006,6 +1034,15 @@ func (a App) resumePreparedSession(ctx context.Context, agent runtime.Agent, det
 	if err != nil || !info.IsDir() {
 		return fmt.Errorf("session workspace %s is not an accessible directory", workspace)
 	}
+	request.Cwd = workspace
+	var ad *nativedirs.AgentDirs
+	if agent.ID == "agy" {
+		ad, err = nativedirs.ResolveAgyLaunch(nativedirs.FromEnv(), request, agentparams.Interactive)
+		if err != nil {
+			return err
+		}
+		request.MCP = ad.MCP
+	}
 	if _, err := agentparams.Build(agent.ID, agentparams.Interactive, request); err != nil {
 		return err
 	}
@@ -1044,25 +1081,15 @@ func (a App) resumePreparedSession(ctx context.Context, agent runtime.Agent, det
 		}
 	}
 	request.Cwd, request.Session = workspace, resumeToken
-	switch agent.ID {
-	case "claude":
-		if err := a.injectClaudeSessionMan(&request); err != nil {
-			return err
-		}
-	case "codex":
-		injectCodexSessionMan(&request)
-	case "pi":
-		if err := injectPiSessionMan(a.Sessions.HomeDir, &request, !dryRun); err != nil {
-			return err
-		}
-	case "agy":
-		release, err := injectAgySessionMan(a.Sessions.HomeDir, !dryRun, request.SystemPrompt != "")
-		if err != nil {
-			return err
-		}
-		defer release()
+	if err := injectBuiltinMCP(agent.ID, &request); err != nil {
+		return err
 	}
-	plan, err := agent.Launch.PlanRun(request)
+	var plan runtime.CommandPlan
+	if ad != nil {
+		plan, err = drivers.PlanWithDirs(agent.ID, agentparams.Interactive, request, ad)
+	} else {
+		plan, err = agent.Launch.PlanRun(request)
+	}
 	if err == nil {
 		prepareAgyNativePlan(agent.ID, &plan)
 	}
@@ -1073,7 +1100,7 @@ func (a App) resumePreparedSession(ctx context.Context, agent runtime.Agent, det
 		return writeStructured(a.Stdout, plan, a.structuredDefault())
 	}
 	if _, err := a.agentPath(ctx, agent.Binary); err != nil {
-		return fmt.Errorf("%s is not installed; run sm agent install %s", agent.Name, agent.ID)
+		return fmt.Errorf("locate %s: %w", agent.Name, err)
 	}
 	result, err := a.executeTrackedSession(ctx, plan, runtime.ExecuteOptions{Interactive: true, Stdin: a.Stdin, Stdout: a.Stdout, Stderr: a.Stderr}, resumeToken)
 	if err != nil {
@@ -1176,6 +1203,7 @@ COMMANDS
   sm hook list
   sm mcp <list|show|serve> [args...]
   sm [--json|--yaml] status [--usage]    Show runtime status (optionally with usage)
+  sm [--json|--yaml] usage [agent]       Show subscription usage
   sm wait <agent-id> --after <seq>
   sm update                  Update SessionMan to the latest release
   sm version                 Show version

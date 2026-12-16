@@ -7,8 +7,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/xhcz/sessionman/internal/nativedirs"
 	transcript "github.com/xhcz/sessionman/protocol/transcript"
+	"github.com/xhcz/sessionman/internal/nativedirs"
 )
 
 type Agent struct {

@@ -38,6 +38,15 @@ func TestMinimumAgy(t *testing.T) {
 		t.Fatalf("agy ACP --minimum args = %v, want --agent %s", plan.Args, AgyMinimumAgentName)
 	}
 
+	mcp := MCPConfig{Servers: map[string]MCPServer{"route": {Command: "router"}}}
+	for _, transport := range []Transport{ACP, Interactive, Exec} {
+		request := Request{Minimum: true, MCP: mcp}
+		mounted, err := Build("agy", transport, request)
+		if err != nil || !slices.Contains(mounted.Args, AgyMinimumName(true)) {
+			t.Fatalf("AGY %s with MCP = %+v: %v", transport, mounted, err)
+		}
+	}
+
 	// Combining UserConfig=false with Minimum must not duplicate --include-default-customizations=false.
 	f := false
 	combined, err := Build("agy", ACP, Request{Minimum: true, UserConfig: &f})

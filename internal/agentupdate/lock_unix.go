@@ -8,8 +8,6 @@ import (
 	"os"
 )
 
-const updatesSupported = true
-
 func withLock(path string, action func() error) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {

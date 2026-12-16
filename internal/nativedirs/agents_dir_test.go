@@ -54,14 +54,8 @@ func TestAgentsDirOverride(t *testing.T) {
 		t.Fatalf("host ~/.agents skill should not be mounted when SM_AGENTS_DIR is set")
 	}
 
-	var hasMCP bool
-	for i := 0; i+1 < len(ad.Args); i++ {
-		if ad.Args[i] == "--mcp-config" && ad.Args[i+1] == filepath.Join(sessionDir, "claude", "sessionman-mcp.json") {
-			hasMCP = true
-		}
-	}
-	if !hasMCP {
-		t.Fatalf("expected --mcp-config from SM_AGENTS_DIR, got args %v", ad.Args)
+	if len(ad.MCP.Servers) != 1 {
+		t.Fatalf("expected managed MCP from SM_AGENTS_DIR, got %+v", ad.MCP.Servers)
 	}
 }
 

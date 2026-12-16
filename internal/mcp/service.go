@@ -7,10 +7,10 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/pelletier/go-toml/v2"
-	"github.com/tailscale/hujson"
 	"github.com/xhcz/sessionman/internal/inventory"
 	"github.com/xhcz/sessionman/internal/nativedirs"
+	"github.com/pelletier/go-toml/v2"
+	"github.com/tailscale/hujson"
 )
 
 type Service struct{ Home, Project string }

@@ -8,10 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/xhcz/sessionman/internal/clibin"
 )
 
 func (r ExecRunner) ExecuteJSONRPC(ctx context.Context, plan CommandPlan, requests []json.RawMessage, responseID json.RawMessage) (json.RawMessage, error) {
@@ -53,11 +54,20 @@ func (r ExecRunner) executeJSONL(ctx context.Context, plan CommandPlan, input st
 	if err := prepareAgent(&plan); err != nil {
 		return nil, err
 	}
+	cleanup, err := prepareClaudeMCP(&plan)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
 	commandCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(commandCtx, plan.Executable, plan.Args...)
+	clibin.Background(cmd)
+	configureProcessGroup(cmd)
 	cmd.Dir = plan.Cwd
-	cmd.Env = mergeEnvironment(os.Environ(), plan.Env, plan.UnsetEnv)
+	if err := setCommandEnvironment(cmd, plan); err != nil {
+		return nil, err
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("open external command %s stdin: %w", plan.Executable, err)
@@ -66,6 +76,8 @@ func (r ExecRunner) executeJSONL(ctx context.Context, plan CommandPlan, input st
 	if err != nil {
 		return nil, fmt.Errorf("open external command %s stdout: %w", plan.Executable, err)
 	}
+	stopClose := context.AfterFunc(commandCtx, func() { _ = stdout.Close() })
+	defer stopClose()
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
@@ -108,7 +120,10 @@ func (r ExecRunner) executeJSONL(ctx context.Context, plan CommandPlan, input st
 		_ = cmd.Wait()
 		result := CommandResult{Stdout: output.String(), Stderr: stderr.String(), ExitCode: -1}
 		r.log(plan, input, result, scanErr)
-		return nil, fmt.Errorf("read external command %s JSONL output: %w", plan.Executable, scanErr)
+		if ctx.Err() != nil {
+			scanErr = ctx.Err()
+		}
+		return nil, fmt.Errorf("read external command %s JSONL output: %w", plan.Executable, result.WithStderr(scanErr))
 	}
 
 	_ = stdin.Close()
@@ -136,7 +151,7 @@ func (r ExecRunner) executeJSONL(ctx context.Context, plan CommandPlan, input st
 			err = fmt.Errorf("external command %s closed before %s", plan.Executable, responseDescription)
 		}
 		r.log(plan, input, result, err)
-		return nil, err
+		return nil, result.WithStderr(err)
 	}
 	r.log(plan, input, result, nil)
 	return response, nil

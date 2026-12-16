@@ -1,6 +1,6 @@
 {
   "id": "sess-min",
-  "provider": "someone-harness",
+  "provider": "example-provider",
   "messageCount": 0,
   "messages": []
 }

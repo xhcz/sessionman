@@ -3,6 +3,8 @@ package runtime
 import (
 	"regexp"
 	"strings"
+
+	"github.com/xhcz/sessionman/internal/agentparams"
 )
 
 var credentialEnvName = regexp.MustCompile(`(?i)(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE|AWS_PROFILE)`)
@@ -43,13 +45,27 @@ func RedactSecrets(text string) string {
 func redactPlan(plan CommandPlan) CommandPlan {
 	redacted := plan
 	redacted.Args = make([]string, len(plan.Args))
+	configValue := false
 	for i, arg := range plan.Args {
-		redacted.Args[i] = RedactSecrets(arg)
+		switch {
+		case arg == "--mcp-config":
+			configValue = true
+			redacted.Args[i] = arg
+		case strings.HasPrefix(arg, "--mcp-config="):
+			configValue = true
+			redacted.Args[i] = "--mcp-config=<redacted>"
+		case configValue && !strings.HasPrefix(arg, "-"):
+			redacted.Args[i] = "<redacted>"
+		default:
+			configValue = false
+			redacted.Args[i] = RedactSecrets(arg)
+		}
 	}
+	redacted.ClaudeMCP = nil
 	if plan.Env != nil {
 		redacted.Env = map[string]string{}
 		for key, value := range plan.Env {
-			if credentialEnvName.MatchString(key) {
+			if key == agentparams.PiMCPConfigEnv || credentialEnvName.MatchString(key) {
 				value = "<redacted>"
 			}
 			redacted.Env[key] = RedactSecrets(value)

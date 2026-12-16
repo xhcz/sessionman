@@ -23,6 +23,14 @@ func activate(root, agent, version string) (func() error, error) {
 		return nil, fmt.Errorf("managed CLI path %s is not a link", active)
 	}
 	if err := fslink.Replace(version, active); err != nil {
+		// Windows removes the previous junction before creating its replacement.
+		if state.Kind == fslink.Link {
+			if _, statErr := os.Lstat(active); os.IsNotExist(statErr) {
+				if restoreErr := fslink.Create(state.Target, active); restoreErr != nil {
+					return nil, fmt.Errorf("activate: %w; restore prior selection: %v", err, restoreErr)
+				}
+			}
+		}
 		return nil, err
 	}
 	return func() error {

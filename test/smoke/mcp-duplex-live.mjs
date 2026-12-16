@@ -35,7 +35,7 @@ try{
  child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n')
 
  // (a) long task, steer mid-run, consumed within the same turn
- const started=await call('StartExternalSubagent',{description:'live steer test',prompt:"Use the Bash tool to run exactly this foreground command once: python3 -c 'import time; time.sleep(25); print(\"slept\")' . Do NOT run it in background. When it finishes, reply with a single line that starts with DONE and also contains every extra marker you were asked for during this turn.",name:'live',model:'duplex-live',run_in_background:true})
+ const started=await call('StartExternalSubagent',{timeout_seconds:120,description:'live steer test',prompt:"Use the Bash tool to run exactly this foreground command once: python3 -c 'import time; time.sleep(25); print(\"slept\")' . Do NOT run it in background. When it finishes, reply with a single line that starts with DONE and also contains every extra marker you were asked for during this turn.",name:'live',model:'duplex-live',run_in_background:true})
  await log('a-start.txt',started)
  const arm1=rearm(started)
  const wait1=armWait(arm1.id,arm1.seq)
@@ -58,7 +58,7 @@ try{
  assert(woke2.includes('kind=message')&&woke2.includes('starting-sleep-now'),'(b) MessageHost event did not wake wait: '+woke2)
  const during=await call('ListExternalSubagentSessions')
  await log('b-list-during.txt',during)
- assert(during.includes('ExternalSubagent status: running'),'(b) agent not running when message arrived: '+during)
+ assert(during.includes('status=running'),'(b) agent not running when message arrived: '+during)
  verdict.b='PASS: message event woke sm wait while run state was running'
  const wait3=armWait(arm2.id,seqOf(woke2))
  const woke3=await wait3

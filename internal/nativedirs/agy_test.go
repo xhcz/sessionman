@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/xhcz/sessionman/internal/agentparams"
 	"github.com/xhcz/sessionman/internal/hookmount"
 )
 
@@ -358,7 +359,7 @@ func TestResolveAgyNonExistentConfigDirMountsRoleHook(t *testing.T) {
 func TestResolveAgyWritesMinimumAgent(t *testing.T) {
 	_, configDir := agyTestEnv(t)
 
-	ad, err := Resolve("agy", Dirs{ConfigDir: configDir})
+	ad, err := ResolveAgyLaunch(Dirs{ConfigDir: configDir}, agentparams.Request{Minimum: true}, agentparams.ACP)
 	if err != nil {
 		t.Fatalf("Resolve(agy): %v", err)
 	}
@@ -372,12 +373,134 @@ func TestResolveAgyWritesMinimumAgent(t *testing.T) {
 		t.Fatalf("read minimum agent %s: %v", agentPath, err)
 	}
 	body := string(data)
-	for _, want := range []string{"name: sessionman-minimum", "mainAgent: true", "read_file", "edit_file", "write_file", "run_command", "manage_task", "call_mcp_tool", "invoke_subagent", "define_subagent", "manage_subagents", "send_message"} {
+	for _, want := range []string{"name: sessionman-minimum", "mainAgent: true", "read_file", "edit_file", "write_file", "run_command", "manage_task", "invoke_subagent", "define_subagent", "manage_subagents", "send_message"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("minimum agent missing %q:\n%s", want, body)
 		}
 	}
-	if strings.Contains(body, "swarm") || strings.Contains(body, "search_web") {
-		t.Fatalf("minimum agent should exclude non-core tools:\n%s", body)
+	for _, forbidden := range []string{"call_mcp_tool", "list_resources", "read_resource", "swarm", "search_web"} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("minimum agent should exclude %q:\n%s", forbidden, body)
+		}
+	}
+}
+
+func TestAgyLaunchEffectiveMCPAndParallelShadows(t *testing.T) {
+	home, _ := agyTestEnv(t)
+	configPath := filepath.Join(home, ".gemini", "config", "mcp_config.json")
+	if err := os.MkdirAll(filepath.Dir(configPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveAgyLaunch(Dirs{}, agentparams.Request{}, agentparams.Exec); err != nil {
+		t.Fatalf("empty native MCP file prevented launch: %v", err)
+	}
+	native := []byte(`{"mcpServers":{"native":{"command":"native-command"},"same":{"command":"old","args":["old"],"env":{"OLD":"value"}},"ignored":{"disabled":true,"command":"ignore"},"network":{"httpUrl":"https://example.invalid/mcp","headers":{"Example":"value"}}}}`)
+	if err := os.WriteFile(configPath, native, 0600); err != nil {
+		t.Fatal(err)
+	}
+	req := agentparams.Request{
+		Minimum: true,
+		MCP: agentparams.MCPConfig{Servers: map[string]agentparams.MCPServer{
+			"same": {Command: "replacement"},
+		}},
+	}
+	t.Setenv("SM_DISABLE_BUILTIN_MCP", "")
+	on, err := ResolveAgyLaunch(Dirs{}, req, agentparams.Exec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SM_DISABLE_BUILTIN_MCP", "1")
+	interactive := req
+	interactive.SystemPrompt = "role instructions"
+	off, err := ResolveAgyLaunch(Dirs{}, interactive, agentparams.Interactive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acp, err := ResolveAgyLaunch(Dirs{}, req, agentparams.ACP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if on.Shadow == off.Shadow || on.MCP.Servers["sessionman"].Command == "" || off.MCP.Servers["sessionman"].Command != "" {
+		t.Fatalf("automatic registration shared a shadow: on=%s off=%s", on.Shadow, off.Shadow)
+	}
+	req.MCP = acp.MCP
+	plan, err := agentparams.Build("agy", agentparams.ACP, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params, err := json.Marshal(plan.Params["mcpServers"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"native-command", "replacement", "example.invalid", "Example"} {
+		if !strings.Contains(string(params), want) {
+			t.Fatalf("ACP minimum missed %q: %s", want, params)
+		}
+	}
+	for _, unwanted := range []string{`"OLD"`, `"old"`, `"ignored"`, `"sessionman"`} {
+		if strings.Contains(string(params), unwanted) {
+			t.Fatalf("ACP minimum included obsolete server data %q: %s", unwanted, params)
+		}
+	}
+
+	done := make(chan error, 3)
+	for _, ad := range []*AgentDirs{on, off, acp} {
+		go func() { done <- Prepare(ad) }()
+	}
+	for range 3 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(path string) string {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	for _, ad := range []*AgentDirs{on, off} {
+		config := read(filepath.Join(ad.ConfigDir, "mcp_config.json"))
+		if !strings.Contains(config, "replacement") || !strings.Contains(config, "native-command") || strings.Contains(config, `"OLD"`) {
+			t.Fatalf("AGY file mount has wrong entries: %s", config)
+		}
+		mcpPlugin := read(filepath.Join(ad.ConfigDir, "plugins", "sessionman", "mcp_config.json"))
+		if strings.Contains(mcpPlugin, "__agy_serve") != (ad == on) {
+			t.Fatalf("wrong automatic registration in %s: %s", ad.Shadow, mcpPlugin)
+		}
+		hooks := read(filepath.Join(ad.ConfigDir, "plugins", "sessionman", "hooks.json"))
+		if !strings.Contains(hooks, "__session_start agy") || (ad == off && !strings.Contains(hooks, "__agy_role")) {
+			t.Fatal("AGY tracking or role hook missing")
+		}
+		if !strings.Contains(read(filepath.Join(ad.ConfigDir, "agents", "sessionman-minimum-mcp.md")), "call_mcp_tool") {
+			t.Fatal("AGY minimum profile lost MCP tools")
+		}
+	}
+	if got := read(configPath); got != string(native) {
+		t.Fatalf("native MCP config changed: %s", got)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(configPath), "agents")); !os.IsNotExist(err) {
+		t.Fatalf("native minimum profile was written: %v", err)
+	}
+}
+
+func TestAgyManagedMCPPrecedesAutomaticRegistration(t *testing.T) {
+	_, config := agyTestEnv(t)
+	if err := os.WriteFile(filepath.Join(config, "mcp_config.json"), []byte(`{"mcpServers":{"sessionman":{"command":"managed"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	request := agentparams.Request{MCP: agentparams.MCPConfig{Servers: map[string]agentparams.MCPServer{
+		"sessionman": {Command: "automatic", Builtin: true},
+	}}}
+	ad, err := ResolveAgyLaunch(Dirs{ConfigDir: config}, request, agentparams.ACP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ad.MCP.Servers["sessionman"]; got.Command != "managed" || got.Builtin {
+		t.Fatalf("automatic MCP replaced the managed entry: %+v", got)
 	}
 }

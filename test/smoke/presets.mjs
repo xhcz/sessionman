@@ -54,16 +54,16 @@ try{
  await writeFile(join(home,'.sessionman','presets','broken','PRESET.md'),'---\nagent: codex\n---\nmissing model\n')
  const refreshed=(await rpc('tools/list')).result.tools[0]
  assert(refreshed.description.includes('- preset smoke-review: codex "smoke-model" effort=low; callable; "Hand-edited description"')&&refreshed.description.includes('- preset broken: invalid (')&&refreshed.description.includes('model is required')&&refreshed.description.includes('- preset smoke-review-pi: codex')&&refreshed.description.length<4096&&JSON.stringify(refreshed.inputSchema.properties.model.enum)===JSON.stringify(['smoke-review','smoke-review-pi'])&&refreshed.inputSchema.properties.mode.default==='normal'&&refreshed.inputSchema.properties.write===undefined,'P14 MCP sees edited and broken items: '+refreshed.description)
- const report=await call('ExternalSubagent',{description:'smoke',prompt:'check',model:'smoke-review',run_in_background:false})
+ const report=await call('ExternalSubagent',{timeout_seconds:180,description:'smoke',prompt:'check',model:'smoke-review',run_in_background:false})
  assert(report.includes('preset=smoke-review; agent=codex; actual model=smoke-model; effort=low')&&report.includes('Mode: normal\n')&&report.includes(`Auth (discovered by preflight for this turn): CODEX_HOME=${JSON.stringify(codexHome)} (chatgpt)`)&&report.includes('FAKE_REPORT check')&&report.includes('reconnect SessionMan MCP to refresh the preset list'),'P10/P15 call: '+report)
- const override=await call('ExternalSubagent',{description:'smoke',prompt:'check',model:'smoke-review',effort:'high',run_in_background:false})
+ const override=await call('ExternalSubagent',{timeout_seconds:180,description:'smoke',prompt:'check',model:'smoke-review',effort:'high',run_in_background:false})
  assert(override.includes('unknown field "effort"'),'per-call effort override accepted: '+override)
  const argvBefore=(await argvFiles()).length
  const normalArgv=JSON.parse(await readFile(join(home,(await argvFiles()).at(-1)),'utf8')).argv.join(' ')
  assert(!normalArgv.includes('sandbox_mode')&&normalArgv.includes('approval_policy="never"'),'normal mode injected sandbox flags: '+normalArgv)
- const removed=await call('ExternalSubagent',{description:'smoke',prompt:'check',model:'smoke-review',write:true,run_in_background:false})
+ const removed=await call('ExternalSubagent',{timeout_seconds:180,description:'smoke',prompt:'check',model:'smoke-review',write:true,run_in_background:false})
  assert(removed.includes('unknown field "write"')&&(await argvFiles()).length===argvBefore,'removed write parameter accepted: '+removed)
- const yolo=await call('ExternalSubagent',{description:'smoke',prompt:'check',model:'smoke-review',mode:'yolo',run_in_background:false})
+ const yolo=await call('ExternalSubagent',{timeout_seconds:180,description:'smoke',prompt:'check',model:'smoke-review',mode:'yolo',run_in_background:false})
  const yoloArgv=JSON.parse(await readFile(join(home,(await argvFiles()).at(-1)),'utf8')).argv.join(' ')
  assert(yolo.includes('Mode: yolo\n')&&yoloArgv.includes('-c sandbox_mode="danger-full-access" -c approval_policy="never"'),'yolo mode: '+yolo+yoloArgv)
  evidence.W01='mode is per call: normal passes no sandbox flags (approval never only), removed write is rejected before any native run, yolo reaches Codex as danger-full-access'

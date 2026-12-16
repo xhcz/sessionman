@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/xhcz/sessionman/internal/runtime"
 )
@@ -28,17 +29,22 @@ func WorktreeDir(home, id string) string {
 	return filepath.Join(home, ".local", "state", "sessionman", "worktrees", id)
 }
 
-func gitRun(runner runtime.Runner, dir string, args ...string) (string, error) {
+func gitRun(ctx context.Context, runner runtime.Runner, dir string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	plan := runtime.CommandPlan{Executable: "git", Args: append([]string{"-C", dir}, args...)}
-	result, err := runner.Execute(context.Background(), plan, runtime.ExecuteOptions{})
+	result, err := runner.Execute(ctx, plan, runtime.ExecuteOptions{CancelProcessGroup: true})
 	if err != nil {
-		return "", fmt.Errorf("git %s: %v; stderr: %s", strings.Join(args, " "), err, strings.TrimSpace(result.Stderr))
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		return "", fmt.Errorf("git %s: %w; stderr: %s", strings.Join(args, " "), err, strings.TrimSpace(result.Stderr))
 	}
 	return strings.TrimSpace(result.Stdout), nil
 }
 
-func (s *Server) git(_ context.Context, dir string, args ...string) (string, error) {
-	return gitRun(s.Runner, dir, args...)
+func (s *Server) git(ctx context.Context, dir string, args ...string) (string, error) {
+	return gitRun(ctx, s.Runner, dir, args...)
 }
 
 func within(base, path string) (string, bool) {
@@ -120,11 +126,14 @@ func worktreeRemaining(runner runtime.Runner, w *Worktree) string {
 	if _, err := os.Stat(w.Path); err != nil {
 		return "worktree directory missing: " + err.Error()
 	}
-	status, err := gitRun(runner, w.Path, "status", "--porcelain", "--untracked-files=all")
+	// Keep the whole snapshot within the daemon's stop wait.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	status, err := gitRun(ctx, runner, w.Path, "status", "--porcelain", "--untracked-files=all")
 	if err != nil {
 		return "unknown: " + err.Error()
 	}
-	head, err := gitRun(runner, w.Path, "rev-parse", "HEAD")
+	head, err := gitRun(ctx, runner, w.Path, "rev-parse", "HEAD")
 	if err != nil {
 		return "unknown: " + err.Error()
 	}

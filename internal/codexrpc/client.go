@@ -60,9 +60,10 @@ type Client struct {
 }
 
 type turn struct {
-	id   string
-	done chan struct{}
-	res  headless.TurnResult
+	id            string
+	cancelPending bool
+	done          chan struct{}
+	res           headless.TurnResult
 }
 
 func New(stream *runtime.Stream, opts Options, h headless.Handlers) *Client {
@@ -202,9 +203,7 @@ func (c *Client) observe(method string, raw json.RawMessage) {
 	}
 	switch method {
 	case "turn/started":
-		if t.id == "" {
-			t.id = p.Turn.ID
-		}
+		c.setTurnIDLocked(t, p.Turn.ID)
 	case "item/completed":
 		if p.Item.Type == "agentMessage" {
 			t.res.Text = p.Item.Text
@@ -437,8 +436,8 @@ func (c *Client) Turn(ctx context.Context, prompt string, onReady func()) (headl
 	}
 	_ = json.Unmarshal(raw, &started)
 	c.mu.Lock()
-	if t.id == "" {
-		t.id = started.Turn.ID
+	if c.turn == t {
+		c.setTurnIDLocked(t, started.Turn.ID)
 	}
 	c.mu.Unlock()
 	if onReady != nil {
@@ -496,11 +495,42 @@ func (c *Client) Steer(ctx context.Context, message string) (string, error) {
 	return "", err
 }
 
+func (c *Client) setTurnIDLocked(t *turn, id string) {
+	if t.id != "" || id == "" {
+		return
+	}
+	t.id = id
+	if t.cancelPending {
+		t.cancelPending = false
+		thread := c.threadID
+		// The read loop can learn the ID from turn/started and must stay free
+		// to receive the interrupt response.
+		go func() {
+			if err := c.interrupt(thread, id); err != nil {
+				c.debugf("codex deferred interrupt: %v", err)
+			}
+		}()
+	}
+}
+
 func (c *Client) Cancel() error {
-	thread, id, ok := c.active()
-	if !ok {
+	c.mu.Lock()
+	t := c.turn
+	if t == nil {
+		c.mu.Unlock()
 		return nil
 	}
+	thread, id := c.threadID, t.id
+	if id == "" {
+		t.cancelPending = true
+		c.mu.Unlock()
+		return nil
+	}
+	c.mu.Unlock()
+	return c.interrupt(thread, id)
+}
+
+func (c *Client) interrupt(thread, id string) error {
 	_, err := c.call(context.Background(), "turn/interrupt", map[string]any{"threadId": thread, "turnId": id})
 	return err
 }

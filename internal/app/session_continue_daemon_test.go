@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
+	transcript "github.com/xhcz/sessionman/protocol/transcript"
 	"github.com/xhcz/sessionman/internal/runtime"
 	"github.com/xhcz/sessionman/internal/sessions"
-	transcript "github.com/xhcz/sessionman/protocol/transcript"
 )
 
 func TestParseContinueKeepAliveDefaultOffAndOverrides(t *testing.T) {
@@ -50,6 +50,7 @@ func TestContinueDaemonScopeHashIsolation(t *testing.T) {
 	ws := t.TempDir()
 	codexHome := t.TempDir()
 	t.Setenv("CODEX_HOME", codexHome)
+	t.Setenv("SM_NATIVE_CODEX_HOME", "set:"+codexHome)
 	t.Setenv("CAVE_CURRENT_CHAT", "chats:1")
 	t.Setenv("KERNEL_URL", "http://127.0.0.1:50001")
 	t.Setenv(continueKeepAliveEnv, "15m")
@@ -306,6 +307,7 @@ func TestContinueDaemonEndToEndWarmReuseInjectStandbySteerCancelAndIdleTTL(t *te
 	ws := t.TempDir()
 	fakeBinDir := writeRolloutFakeCodex(t)
 	t.Setenv("CODEX_HOME", codexHome)
+	t.Setenv("SM_NATIVE_CODEX_HOME", "set:"+codexHome)
 	t.Setenv("PATH", fakeBinDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	sockDir, err := os.MkdirTemp("", "smcd-")

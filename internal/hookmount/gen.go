@@ -172,7 +172,7 @@ func AgyPlugin(executable string, hooks []Hook) (map[string][]byte, error) {
 // AgyPluginWithRole returns the files of sm's agy plugin, always adding the
 // SessionStart session-tracking hook and optionally adding a SessionStart hook
 // that injects SM_AGY_SYSTEM_PROMPT into interactive runs.
-func AgyPluginWithRole(executable string, hooks []Hook, includeRoleHook bool) (map[string][]byte, error) {
+func AgyPluginWithRole(executable string, hooks []Hook, includeRoleHook bool, mountMCP ...bool) (map[string][]byte, error) {
 	handlers, err := eventHandlers(executable, "agy", hooks)
 	if err != nil {
 		return nil, err
@@ -192,7 +192,11 @@ func AgyPluginWithRole(executable string, hooks []Hook, includeRoleHook bool) (m
 	files := map[string][]byte{
 		"plugin.json": []byte("{\"name\":\"sessionman\",\"version\":\"1.0.0\",\"description\":\"SessionMan native MCP and portable hooks\"}\n"),
 	}
-	mcp, err := encode(map[string]any{"mcpServers": map[string]any{"sessionman": map[string]any{"command": executable, "args": []string{"mcp", "__agy_serve"}}}})
+	servers := map[string]any{}
+	if len(mountMCP) == 0 || mountMCP[0] {
+		servers["sessionman"] = map[string]any{"command": executable, "args": []string{"mcp", "__agy_serve"}}
+	}
+	mcp, err := encode(map[string]any{"mcpServers": servers})
 	if err != nil {
 		return nil, err
 	}

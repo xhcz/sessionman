@@ -3,8 +3,10 @@ package subagents
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -16,7 +18,7 @@ type Event struct {
 	Seq                  int             `json:"seq"`
 	Kind                 string          `json:"kind"` // report | message (blocked reserved)
 	Time                 string          `json:"time"`
-	Status               string          `json:"status,omitempty"` // report: completed | failed | cancelled
+	Status               string          `json:"status,omitempty"` // report: completed | failed | cancelled | timed_out
 	Report               string          `json:"report,omitempty"`
 	Failure              string          `json:"failure,omitempty"`
 	Usage                json.RawMessage `json:"usage,omitempty"`
@@ -27,6 +29,14 @@ type Event struct {
 	Source               string          `json:"source,omitempty"`
 	ContextTokens        int             `json:"context_tokens,omitempty"`
 	OptimalContextTokens int             `json:"optimal_context_tokens,omitempty"`
+}
+
+func resumableReport(status string) bool {
+	return status == "completed" || status == "timed_out"
+}
+
+func idleCancellationReport() Event {
+	return Event{Kind: "report", Status: "cancelled", Failure: "Idle ExternalSubagent explicitly stopped"}
 }
 
 func eventsDir(dir string) string { return filepath.Join(dir, "events") }
@@ -87,6 +97,10 @@ func NextEvent(dir string, after int) (*Event, error) {
 	if next == 0 {
 		return nil, nil
 	}
+	return readEvent(dir, next)
+}
+
+func readEvent(dir string, next int) (*Event, error) {
 	data, err := os.ReadFile(filepath.Join(eventsDir(dir), fmt.Sprintf("%d.json", next)))
 	if err != nil {
 		return nil, err
@@ -109,18 +123,25 @@ func lastEvent(dir string) *Event {
 
 // LastReport returns the newest report event, or nil when the agent has not settled yet.
 func LastReport(dir string) *Event {
-	after := 0
-	var last *Event
-	for {
-		event, err := NextEvent(dir, after)
-		if err != nil || event == nil {
-			return last
-		}
-		if event.Kind == "report" {
-			last = event
-		}
-		after = event.Seq
+	return lastReportThrough(dir, math.MaxInt)
+}
+
+func lastReportThrough(dir string, through int) *Event {
+	if through <= 0 {
+		return nil
 	}
+	seqs := eventSeqs(dir)
+	sort.Sort(sort.Reverse(sort.IntSlice(seqs)))
+	for _, seq := range seqs {
+		if seq > through {
+			continue
+		}
+		event, err := readEvent(dir, seq)
+		if err == nil && event.Kind == "report" {
+			return event
+		}
+	}
+	return nil
 }
 
 // RenderEvent is the host-facing text of one event, shared by `sm wait` and tool responses.
@@ -153,7 +174,7 @@ func RenderEvent(e *Event) string {
 			fmt.Fprintf(&text, "External backend-reported usage (not Claude usage): %s\n", string(e.Usage))
 		}
 		if e.ContextTokens > 0 && e.OptimalContextTokens > 0 && e.ContextTokens >= e.OptimalContextTokens {
-			pct := (e.ContextTokens * 100) / e.OptimalContextTokens
+			pct := ContextUsagePercent(e.ContextTokens, e.OptimalContextTokens)
 			fmt.Fprintf(&text, "Context warning: %d tokens (%d%% of %d optimal working tokens). Consider calling TrimExternalSubagent once idle.\n", e.ContextTokens, pct, e.OptimalContextTokens)
 		}
 	}

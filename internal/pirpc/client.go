@@ -3,7 +3,9 @@ package pirpc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +15,7 @@ import (
 )
 
 type Reply struct {
+	ID      string `json:"id"`
 	Type    string `json:"type"`
 	Command string `json:"command"`
 	Success bool   `json:"success"`
@@ -26,6 +29,7 @@ type AssistantMessage struct {
 	Text    string
 	Usage   json.RawMessage
 	Failure string
+	Aborted bool
 }
 
 func ParseAssistant(raw json.RawMessage, expectedModel string) (AssistantMessage, error) {
@@ -57,7 +61,8 @@ func ParseAssistant(raw json.RawMessage, expectedModel string) (AssistantMessage
 	if expectedModel != "" && msg.Provider+"/"+msg.Model != expectedModel {
 		out.Failure = fmt.Sprintf("Pi returned model %s/%s instead of %s", msg.Provider, msg.Model, expectedModel)
 	}
-	if out.Failure == "" && (msg.StopReason == "error" || msg.StopReason == "aborted") {
+	out.Aborted = msg.StopReason == "aborted"
+	if out.Failure == "" && msg.StopReason == "error" {
 		out.Failure = msg.ErrorMessage
 		if out.Failure == "" {
 			out.Failure = msg.StopReason
@@ -67,12 +72,16 @@ func ParseAssistant(raw json.RawMessage, expectedModel string) (AssistantMessage
 }
 
 type Client struct {
-	stream  *runtime.Stream
-	model   string
-	h       headless.Handlers
-	sendMu  sync.Mutex
-	replies chan Reply
-	closed  chan struct{}
+	stream    *runtime.Stream
+	model     string
+	h         headless.Handlers
+	sendMu    sync.Mutex
+	nextID    uint64
+	replyMu   sync.Mutex
+	pendingID string
+	reply     chan Reply
+	closed    chan struct{}
+	notesDone chan struct{}
 
 	mu   sync.Mutex
 	turn *turn
@@ -86,27 +95,28 @@ type turn struct {
 // model is the provider/model the turn must come back from; "" skips the check.
 func New(stream *runtime.Stream, model string, h headless.Handlers) *Client {
 	c := &Client{
-		stream:  stream,
-		model:   model,
-		h:       h,
-		replies: make(chan Reply, 4),
-		closed:  make(chan struct{}),
+		stream:    stream,
+		model:     model,
+		h:         h,
+		notesDone: make(chan struct{}),
+		closed:    make(chan struct{}),
 	}
 	notes := make(chan string, 256)
 	go func() {
 		for line := range stream.Lines() {
 			var r Reply
 			if json.Unmarshal([]byte(line), &r) == nil && r.Type == "response" {
-				if r.Command == "abort" {
-					continue
+				c.replyMu.Lock()
+				if c.reply != nil && r.ID == c.pendingID {
+					c.reply <- r
+					c.reply = nil
 				}
-				c.replies <- r
+				c.replyMu.Unlock()
 			} else {
 				notes <- line
 			}
 		}
 		close(c.closed)
-		close(c.replies)
 		close(notes)
 	}()
 	go func() {
@@ -116,6 +126,7 @@ func New(stream *runtime.Stream, model string, h headless.Handlers) *Client {
 			}
 			c.observe(line)
 		}
+		close(c.notesDone)
 		if c.h.OnExit != nil {
 			c.h.OnExit()
 		}
@@ -167,7 +178,11 @@ func (c *Client) observe(line string) {
 		}
 	case "message_end":
 		if msg, err := ParseAssistant(ev.Message, c.model); err == nil {
-			t.res.Text, t.res.Usage, t.res.Failure = msg.Text, msg.Usage, msg.Failure
+			t.res.Text, t.res.Usage = msg.Text, msg.Usage
+			if !msg.Aborted || msg.Failure != "" {
+				t.res.Failure = msg.Failure
+			}
+			t.res.Cancelled = msg.Aborted
 			if msg.Failure == "" && len(msg.Usage) > 0 {
 				liveUsage = msg.Usage
 			}
@@ -175,10 +190,8 @@ func (c *Client) observe(line string) {
 	case "agent_end":
 		t.res.Completed = true
 	case "agent_settled":
-		t.res.Completed = true
-		if ev.Aborted && t.res.Failure == "" {
-			t.res.Failure = "pi run aborted"
-		}
+		t.res.Cancelled = ev.Aborted || t.res.Cancelled
+		t.res.Completed = !t.res.Cancelled
 		close(t.done)
 		c.turn = nil
 	}
@@ -189,100 +202,111 @@ func (c *Client) observe(line string) {
 	}
 }
 
-func (c *Client) send(ctx context.Context, command, message string) error {
-	c.sendMu.Lock()
-	defer c.sendMu.Unlock()
-	line, err := json.Marshal(map[string]any{"type": command, "message": message})
-	if err != nil {
-		return err
-	}
-	if err := c.stream.WriteLine(string(line)); err != nil {
-		return err
-	}
+// callLocked sends a single command. The read loop only delivers its matching
+// response, so a timed-out steer cannot leave a reply for the next command.
+func (c *Client) callLocked(ctx context.Context, command, message string) (Reply, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 	}
-	select {
-	case rep, ok := <-c.replies:
-		if !ok {
-			return fmt.Errorf("pi exited while awaiting %s", command)
-		}
-		if rep.Command != command {
-			return fmt.Errorf("pi acknowledged %s while awaiting %s", rep.Command, command)
-		}
-		if !rep.Success {
-			return fmt.Errorf("pi %s failed: %s", command, runtime.RedactSecrets(rep.Error))
-		}
-		want := "started"
-		if command == "steer" {
-			want = "queued"
-		}
-		if rep.Data.Disposition != want {
-			return fmt.Errorf("pi %s disposition %q did not start or steer a turn", command, rep.Data.Disposition)
-		}
-		return nil
-	case <-ctx.Done():
-		c.stream.Kill()
-		return fmt.Errorf("pi did not acknowledge %s: %w", command, ctx.Err())
+	if err := ctx.Err(); err != nil {
+		return Reply{}, err
 	}
+	c.nextID++
+	id := strconv.FormatUint(c.nextID, 10)
+	reply := make(chan Reply, 1)
+	c.replyMu.Lock()
+	c.pendingID, c.reply = id, reply
+	c.replyMu.Unlock()
+	defer func() {
+		c.replyMu.Lock()
+		c.reply = nil
+		c.replyMu.Unlock()
+	}()
+
+	line, err := json.Marshal(map[string]string{"id": id, "type": command, "message": message})
+	if err != nil {
+		return Reply{}, err
+	}
+	if err := c.stream.WriteLine(string(line)); err != nil {
+		return Reply{}, err
+	}
+	var rep Reply
+	select {
+	case rep = <-reply:
+	case <-c.closed:
+		select {
+		case rep = <-reply:
+		default:
+			return Reply{}, headless.ErrExited
+		}
+	case <-ctx.Done():
+		return Reply{}, ctx.Err()
+	}
+	if rep.Command != command {
+		return Reply{}, fmt.Errorf("pi acknowledged %s while awaiting %s", rep.Command, command)
+	}
+	return rep, nil
+}
+
+func (c *Client) prompt(ctx context.Context, message string) error {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	rep, err := c.callLocked(ctx, "prompt", message)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			c.stream.Kill()
+		}
+		return fmt.Errorf("pi did not acknowledge prompt: %w", err)
+	}
+	if !rep.Success {
+		return fmt.Errorf("pi prompt failed: %s", runtime.RedactSecrets(rep.Error))
+	}
+	if rep.Data.Disposition != "started" {
+		return fmt.Errorf("pi prompt disposition %q did not start a turn", rep.Data.Disposition)
+	}
+	return nil
 }
 
 // Steer maps Pi's steer response to Steered or Idle without killing the stream on
 // context cancellation.
 func (c *Client) Steer(ctx context.Context, message string) (string, error) {
 	c.mu.Lock()
-	running := c.turn != nil
+	t := c.turn
 	c.mu.Unlock()
-	if !running {
+	if t == nil {
 		return headless.Idle, nil
 	}
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
-	if c.isClosed() {
+	c.mu.Lock()
+	running := c.turn == t
+	c.mu.Unlock()
+	if !running || c.isClosed() {
 		return headless.Idle, nil
 	}
-	line, err := json.Marshal(map[string]any{"type": "steer", "message": message})
+	rep, err := c.callLocked(ctx, "steer", message)
 	if err != nil {
-		return "", err
-	}
-	if err := c.stream.WriteLine(string(line)); err != nil {
 		if c.isClosed() {
 			return headless.Idle, nil
 		}
 		return "", err
 	}
-	if _, ok := ctx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
+	if !rep.Success {
+		lower := strings.ToLower(rep.Error)
+		if strings.Contains(lower, "idle") || strings.Contains(lower, "not running") || strings.Contains(lower, "no active") {
+			return headless.Idle, nil
+		}
+		return "", fmt.Errorf("pi steer failed: %s", runtime.RedactSecrets(rep.Error))
 	}
-	select {
-	case rep, ok := <-c.replies:
-		if !ok {
-			return headless.Idle, nil
-		}
-		if rep.Command != "steer" {
-			return "", fmt.Errorf("pi acknowledged %s while awaiting steer", rep.Command)
-		}
-		if !rep.Success {
-			lower := strings.ToLower(rep.Error)
-			if strings.Contains(lower, "idle") || strings.Contains(lower, "not running") || strings.Contains(lower, "no active") {
-				return headless.Idle, nil
-			}
-			return "", fmt.Errorf("pi steer failed: %s", runtime.RedactSecrets(rep.Error))
-		}
-		switch rep.Data.Disposition {
-		case "queued":
-			return headless.Steered, nil
-		case "idle", "promptRequired":
-			return headless.Idle, nil
-		default:
-			return "", fmt.Errorf("pi steer disposition %q did not steer a turn", rep.Data.Disposition)
-		}
-	case <-ctx.Done():
-		return "", ctx.Err()
+	switch rep.Data.Disposition {
+	case "queued":
+		return headless.Steered, nil
+	case "idle", "promptRequired":
+		return headless.Idle, nil
+	default:
+		return "", fmt.Errorf("pi steer disposition %q did not steer a turn", rep.Data.Disposition)
 	}
 }
 
@@ -308,7 +332,7 @@ func (c *Client) Turn(ctx context.Context, prompt string, onReady func()) (headl
 		return headless.TurnResult{}, err
 	}
 
-	if err := c.send(ctx, "prompt", prompt); err != nil {
+	if err := c.prompt(ctx, prompt); err != nil {
 		return fail(err)
 	}
 	if onReady != nil {
@@ -320,7 +344,7 @@ func (c *Client) Turn(ctx context.Context, prompt string, onReady func()) (headl
 		res := t.res
 		c.mu.Unlock()
 		return res, nil
-	case <-c.closed:
+	case <-c.notesDone:
 		c.mu.Lock()
 		res, settled := t.res, c.turn != t
 		c.mu.Unlock()

@@ -102,20 +102,6 @@ func (t *v1Turn) CancelPrompt(id int) {
 	delete(t.prompts, id)
 }
 
-func (t *v1Turn) OnCancel() {
-	t.mu.Lock()
-	if !t.active || !t.waiting || len(t.prompts) > 0 {
-		t.mu.Unlock()
-		return
-	}
-	res := PromptResult{StopReason: "cancelled"}
-	cb := t.settleLocked(res)
-	t.mu.Unlock()
-	if cb != nil {
-		cb(res)
-	}
-}
-
 func (t *v1Turn) OnPromptResponse(id int, result json.RawMessage, rpcErr *Error) {
 	t.mu.Lock()
 	sawUsage, ok := t.prompts[id]
@@ -154,7 +140,7 @@ func (t *v1Turn) OnPromptResponse(id int, result json.RawMessage, rpcErr *Error)
 		return
 	}
 	finalRes := t.mergedResultLocked()
-	if finalRes.Err != nil || finalRes.StopReason != "end_turn" || len(t.inFlight) == 0 {
+	if finalRes.Err != nil || (finalRes.StopReason != "end_turn" && finalRes.StopReason != "cancelled") || len(t.inFlight) == 0 {
 		cb := t.settleLocked(finalRes)
 		t.mu.Unlock()
 		if cb != nil {
@@ -162,7 +148,7 @@ func (t *v1Turn) OnPromptResponse(id int, result json.RawMessage, rpcErr *Error)
 		}
 		return
 	}
-	// AGY returned end_turn while non-daemon tool calls are still in_progress.
+	// AGY returned a turn result while non-daemon tool calls are still active.
 	t.lastResult = finalRes
 	t.stopSettleLocked()
 	t.waiting = true
@@ -227,6 +213,8 @@ func (t *v1Turn) Observe(line string) {
 	}
 	var liveUsage json.RawMessage
 	var onUsage func(json.RawMessage)
+	var onEnd func(PromptResult)
+	var result PromptResult
 	func() {
 		t.mu.Lock()
 		defer t.mu.Unlock()
@@ -289,7 +277,14 @@ func (t *v1Turn) Observe(line string) {
 			liveUsage = append(json.RawMessage(nil), ev.Params.Update...)
 			onUsage = t.onUsage
 		}
+		if t.waiting && t.lastResult.StopReason == "cancelled" && len(t.inFlight) == 0 {
+			result = t.lastResult
+			onEnd = t.settleLocked(result)
+		}
 	}()
+	if onEnd != nil {
+		onEnd(result)
+	}
 	if len(liveUsage) > 0 && onUsage != nil {
 		onUsage(liveUsage)
 	}

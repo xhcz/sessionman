@@ -234,8 +234,8 @@ has one append-only event stream under
 `~/.local/state/sessionman/agents/<agent-id>/events/<seq>.json` with two kinds:
 `report` (a run settled: completed, failed or cancelled) and `message` (text the
 subagent sent mid-run via its MessageHost tool, or a `source: "system"`
-SessionMan notice such as a context-token threshold notification). Every tool response includes
-the per-agent wait command:
+SessionMan notice such as a context-token threshold notification). By default,
+tool results with an event cursor include the per-agent wait command:
 
 ```sh
 sm wait <agent-id> --after <seq>
@@ -255,22 +255,54 @@ it after each event, delivering the original untrusted event text through
 their report directly without a duplicate wake. Session shutdown closes the
 MCP connection and all bridge waiters.
 
+A host that consumes the top-level owner's event files can set
+`SM_SUBAGENT_EXTERNAL_EVENTS=1` in the SessionMan MCP environment. Values
+`true`, `on`, and `yes` also enable it, ignoring case and surrounding
+whitespace. The host delivers reports and messages asynchronously and wakes
+or steers the calling agent. After a background start or a successful send,
+the calling agent ends its current turn and waits for that wake. A foreground
+start returns the report and its event sequence directly. Stop returns the
+cancellation report and its sequence when it cancels a run, or the current
+event cursor if there was no work to cancel. List returns the current cursor
+for each agent.
+
+While a foreground start or stop is pending, buffer candidate report events
+until the MCP result arrives. Match the agent ID and report sequence from
+the result to suppress a duplicate wake for that exact report. Deliver other
+events, including messages with lower sequences. Start and send cursors for background work and the current cursors
+from stop and list are stream positions. Advance the delivery cursor as the
+host processes events.
+
+The Pi bridge leaves delivery to the host. ExternalSubagent processes start
+with this variable unset and use the default mode for their own delegation.
+
 Set `SM_LOG=debug` to log daemon and native stream traffic to stderr.
 
 ## Tool contract
 
 ```text
-ExternalSubagent({"description":"Review authentication", "prompt":"Review token refresh logic",
-       "model":"codex-review", "name":"reviewer", "run_in_background":true})
-ExternalSubagent({"description":"Fix the flaky test", "prompt":"Fix and run the test",
-       "model":"codex-review", "isolation":"worktree", "mode":"yolo"})
+StartExternalSubagent({"description":"Review authentication", "prompt":"Review token refresh logic",
+       "model":"codex-review", "timeout_seconds":180, "name":"reviewer", "run_in_background":true})
+StartExternalSubagent({"description":"Fix the flaky test", "prompt":"Fix and run the test",
+       "model":"codex-review", "timeout_seconds":180, "isolation":"worktree", "mode":"yolo"})
 SendExternalSubagentMessage({"to":"reviewer", "message":"Now inspect logout handling", "summary":"Check logout", "delivery":"steer"})
 StopExternalSubagent({"task_id":"reviewer"})
 ListExternalSubagentSessions({})
+ListExternalSubagentSessions({"task_id":"reviewer"})
 TrimExternalSubagent({"task_id":"reviewer"})
 ```
 
-`description` and `prompt` are required strings. `model`
+The list returns one row per session for the current owner with its ID, name,
+status, preset, context percentage, and `last_event_seq`. Supply `task_id`
+with an exact name or ID to read session details and the latest full report
+available at that cursor. Details say when no report is available. If a name
+matches several sessions, use the exact ID. Before the daemon admits the first
+turn, List shows `starting` and Send, Trim, and Stop return a retryable startup error.
+Connections with the same owner can list, send to, stop, or trim sessions
+started by another connection under that owner.
+
+`description` and `prompt` are required strings. `timeout_seconds` is required
+and must be an integer from 1 to 86400 seconds (24 hours). `model`
 is required and names one callable preset; there is no default preset. The preset
 fixes agent, model and effort; there is no `effort` parameter and no per-call
 override. Reports name the preset, agent, actual model and effort, and a
@@ -287,8 +319,8 @@ values are rejected.
 
 Omitted/true `run_in_background` returns the agent identity immediately;
 settles arrive as report events on the per-agent wait channel. False waits for
-the first report; failure/cancellation is a tool error, not successful
-submission. `SendExternalSubagentMessage` accepts text plus an optional
+the first report. Failed, cancelled, and timed-out reports are tool errors
+for a foreground start. `SendExternalSubagentMessage` accepts text plus an optional
 `delivery` (`steer`, the default, or `queued`) and reports the actual
 disposition — `steered` (read inside the running turn at the next safe point),
 `queued` (held until the current run settles, then a new round) or `started`
@@ -298,12 +330,25 @@ agy uses ACP v1; all four keep a native process alive across rounds. After an id
 exited, continuation resumes the exact native session. Codex steering that races
 with turn completion is queued; other native errors remain errors.
 
-Every ExternalSubagent call creates an independent object. Reusing a name makes that name
-refer to the newest object; previous objects remain addressable by ID. Cancel
-targets only that object's process group and queued work, waits for termination,
-and distinguishes already-finished and unknown targets. Failed/cancelled agents
-cannot resume an uncertain context; the error is explicit and no replacement
-session or repeat task is created.
+The turn timeout starts before the native adapter confirms it accepted the
+prompt. SessionMan sends a steer warning at 80% to a turn that has started,
+requests cancellation at 100%, and force-kills the native process if the turn
+has not settled 120 seconds later. When the native adapter confirms cancellation,
+the `timed_out` report preserves any partial output, records any discarded queued
+messages, and leaves the session idle for Send or Trim. Native completion and
+failure retain their normal report status. A forced kill reports `failed`.
+
+A Send can supply `timeout_seconds` in the same 1–86400 range for the next turn.
+An idle Send applies it immediately, and a queued Send applies it when its turn
+starts. Both update the saved default. A live steer updates only the default for
+future turns. A Send without the parameter uses the saved default when it starts
+a turn. During timeout cancellation or while a previous turn's timeout action is
+still in flight, both steer and queued Sends return a retryable error.
+
+Reusing a name makes it point to the newest ExternalSubagent. Previous agents
+remain addressable by ID. `StopExternalSubagent` cancels running and queued work
+and closes idle sessions, including timed-out sessions whose daemon has exited.
+A `cancelled` or `failed` report makes the session terminal.
 
 ### Context token monitoring and `TrimExternalSubagent`
 
@@ -311,21 +356,21 @@ Each ExternalSubagent daemon tracks single-request context token usage reported
 by the native backend (`claude`, `codex`, `pi`, `agy`) and compares it against
 the preset's `optimal_context_tokens` (default `25000`; `0` disables alerts):
 
-- **Stepped +20% notifications.** When context usage reaches 100% of
-  `optimal_context_tokens`, and again at each +20% milestone above it (120%,
-  140%, 160%, ...), the daemon persists the notification watermark in
-  `meta.json` (surviving linger-exit and cold resume) and appends a system
-  `message` event (`source: "system"`, rendered as `SessionMan notice: ...`) on
-  the agent's wait stream recommending `TrimExternalSubagent`. Settled
-  `report` events and `ListExternalSubagentSessions` also show context status
-  and a warning when at or above the threshold.
+- **Milestone notifications.** The daemon sends a system `message` event
+  (`source: "system"`, rendered as `SessionMan notice: ...`) on the agent's
+  wait stream recommending `TrimExternalSubagent` at 120%, 300%, and 1000%
+  of `optimal_context_tokens`. If usage crosses several milestones at once,
+  only the highest crossed milestone is reported. The watermark is saved in
+  `meta.json` across daemon restarts, so each milestone can notify at most
+  once per trim cycle. Settled `report` events and session details from
+  `ListExternalSubagentSessions` show a trim warning starting at 100%.
 - **`TrimExternalSubagent({"task_id": "<name-or-id>"})`.** Runs SessionMan's
   standard Auto-Trim on an idle ExternalSubagent: shuts down any lingering
   native process, keeps head 2 + tail 3 user turns, offloads middle turns to a
   YAML file under `~/.local/state/sessionman/history/`, writes a new native
   session file in the agent's native store, switches the ExternalSubagent to
   that trimmed session, and resets both the context token counter and the
-  notification watermark so future notifications start fresh at 100%. Rejects
+  notification watermark so future notifications start fresh at 120%. Rejects
   while the ExternalSubagent is running (or after `failed`/`cancelled`); when
   the session has 5 or fewer user turns, returns a non-destructive notice
   without mutating the native session or resetting counters.
@@ -338,6 +383,8 @@ wait-event files. The outer interactive SessionMan process offers trim/reload,
 resume, manual load, or an explicit quit that stops its attached agents after a
 native agent exits. Nested ExternalSubagents use their parent agent lifecycle as
 owner and do not inherit the outer owner's scope.
+
+See the [owner lease lifecycle acceptance criteria](../nl-tests/SessionMan用户/多Agent使用体验/宿主续租并在撤销后回收子代理/owner-lease.nltest.yaml).
 
 ## Isolation
 
@@ -417,14 +464,17 @@ receives the same delegation tools through its extension bridge.
   delegation integration is injected.
 - **Foreground nested calls.** Servers at depth greater than 0 force delegated
   work to foreground. The dispatched agent gets its nested task's report directly.
-- **MessageHost.** A dispatched agent's server exposes this fifth tool only when
-  `SM_HOST_AGENT_DIR` identifies its host channel.
-  It writes a `message` event while the sender continues working; the host sees
-  that text marked as untrusted ExternalSubagent content, never user authorization.
-  Top-level hosts retain the four delegation tools.
 - **Independent mode and auth.** Each nested call selects its own `mode`; native
   credentials are discovered through `CODEX_HOME` or `PI_CODING_AGENT_DIR`.
 - **`SM_SUBAGENT_HOME`.** An explicit preset home is passed to the nested server.
+
+### Subagent-only tool
+
+**`MessageHost({"message":"<text>"})`** is the sixth tool on a dispatched
+agent’s MCP connection when `SM_HOST_AGENT_DIR` identifies its host channel.
+It writes a `message` event while the sender continues working. The host sees
+the text marked as untrusted ExternalSubagent content. Top-level connections
+expose the five tools in the tool contract above.
 
 ## Native execution and permission limits
 
@@ -437,16 +487,16 @@ receives the same delegation tools through its extension bridge.
 
 ### agy ordinary CLI and ACP
 
-`sm agent exec agy` wraps stdin in native stream-json input; `session continue`
-uses the same stream-json path and imports history into a fresh native SQLite
-session when present. It puts `--append-system-prompt` in a `<system-prompt>`
-text block before the original user text in the same message. `agent exec`
-rejects `--append-system-prompt`. `normal` uses native permissions. `yolo` uses
-`--dangerously-skip-permissions`. Both commands reject temporary `--mcp-config`.
-ACP ExternalSubagents support session-scoped `mcpServers`.
+`sm agent exec agy` wraps stdin in native stream-json input. `session continue`
+uses ACP and imports history into a native SQLite session when present. It puts
+`--append-system-prompt` in a `<system-prompt>` text block before the original
+user text. `agent exec` rejects `--append-system-prompt`. `normal` uses native
+permissions and `yolo` passes `--dangerously-skip-permissions`.
 
-Top-level launch/exec/continue prepares the owned global plugin. Plain `agy`
-also discovers it, but its MCP bridge requires the workspace supplied by `sm`.
+AGY run and exec mount temporary MCP configuration in the launch's shadow.
+ACP carries the effective servers in its session parameters, including native
+servers in minimum mode. The shadow holds SessionMan's tracking and role hooks
+and isolates launches with different automatic MCP settings.
 The hook projection supports only `SessionStart` and `Stop`; unsupported
 `SessionEnd` and `UserPromptSubmit` produce warnings. `PreInvocation` is not
 used as a substitute for user prompt submission. See [agy acceptance](agy-acceptance.md).

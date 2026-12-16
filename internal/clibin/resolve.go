@@ -1,18 +1,25 @@
 package clibin
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 )
 
-type Candidate struct{ Path, Version string }
+type Candidate struct {
+	Warning string `json:"warning,omitempty" yaml:"warning,omitempty"`
+	Path    string `json:"path" yaml:"path"`
+	Version string `json:"version" yaml:"version"`
+}
 type ProbeLog func(path, output string, err error)
 
 const DiscoveryTimeout = 3 * time.Second
@@ -27,58 +34,62 @@ func Probe(ctx context.Context, path string, timeout time.Duration, log ProbeLog
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "--version")
+	Background(cmd)
+	cmd.Env = NodeEnvironment(path, os.Environ())
 	cmd.WaitDelay = 250 * time.Millisecond
-	started := time.Now()
-	output, err := cmd.CombinedOutput()
+	var out, stderr bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	raw := strings.TrimSpace(out.String())
+	diagnostic := strings.TrimSpace(stderr.String())
 	if err != nil {
-		err = fmt.Errorf("probe %s after %s (context=%v): %w", path, time.Since(started).Round(time.Millisecond), ctx.Err(), err)
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		err = fmt.Errorf("%s --version: %w", path, err)
+		if diagnostic != "" {
+			err = fmt.Errorf("%w: %s", err, diagnostic)
+		}
+	} else {
+		if raw == "" {
+			raw = diagnostic
+		}
+		if raw == "" {
+			err = fmt.Errorf("%s --version returned no version", path)
+		}
 	}
 	if log != nil {
 		logMutex.Lock()
-		log(path, string(output), err)
+		log(path, out.String()+stderr.String(), err)
 		logMutex.Unlock()
 	}
 	if err != nil {
-		return "", err
+		return diagnostic, err
 	}
-	return strings.TrimSpace(string(output)), nil
+	return raw, nil
 }
 
-func Select(ctx context.Context, paths []string, probe func(context.Context, string) (string, error)) (path, version string, err error) {
-	type result struct {
-		version string
-		err     error
+// Node wrappers come after standalone executables. Preserve caller PATH order
+// for other launchers (which may deliberately wrap a native binary).
+func nodeWrapper(path string) bool {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		real = path
 	}
-	results := make([]result, len(paths))
-	var wg sync.WaitGroup
-	for i, candidate := range paths {
-		wg.Add(1)
-		go func(i int, candidate string) {
-			defer wg.Done()
-			value, err := probe(ctx, candidate)
-			if err == nil {
-				value, err = StableVersion(value)
-			}
-			results[i] = result{value, err}
-		}(i, candidate)
+	switch strings.ToLower(filepath.Ext(real)) {
+	case ".js", ".cjs", ".mjs", ".cmd", ".bat":
+		return true
 	}
-	wg.Wait()
-	for i, result := range results {
-		if result.err != nil {
-			continue
-		}
-		cmp := 1
-		if version != "" {
-			cmp, _ = CompareVersions(result.version, version)
-		}
-		if cmp > 0 {
-			path, version = paths[i], result.version
-		}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
 	}
-	if path == "" {
-		return "", "", fmt.Errorf("no installed stable CLI version could be verified")
-	}
-	return path, version, nil
+	defer f.Close()
+	var head [2048]byte
+	n, _ := f.Read(head[:])
+	body := string(head[:n])
+	return strings.HasPrefix(body, "#!") && (strings.Contains(body, "node") || strings.Contains(body, "pi_release_bin"))
 }
 
 func ManagedRoot(root string) string {
@@ -98,25 +109,12 @@ func LookPath(agent string) (string, error) {
 
 func Resolve(ctx context.Context, agent, root string, log ProbeLog) (Candidate, error) {
 	root = ManagedRoot(root)
-	if root == "" {
-		path, err := exec.LookPath(agent)
-		if err == nil {
-			return Candidate{Path: path}, nil
-		}
-		if fallback, ok := resolveFallback(agent); ok {
-			return Candidate{Path: fallback}, nil
-		}
-		return Candidate{}, err
-	}
 	paths := candidates(agent, root)
 	if len(paths) == 0 {
-		return Candidate{}, exec.ErrNotFound
-	}
-	if agent != "codex" {
-		return Candidate{Path: paths[0]}, nil
+		return Candidate{}, fmt.Errorf("%s: %w", agent, exec.ErrNotFound)
 	}
 	var key strings.Builder
-	key.WriteString(root + "\x00" + os.Getenv("PATH"))
+	key.WriteString(root + "\x00" + agent + "\x00" + os.Getenv("PATH") + "\x00" + os.Getenv("XDG_DATA_HOME"))
 	for _, path := range paths {
 		info, _ := os.Stat(path)
 		real, _ := filepath.EvalSymlinks(path)
@@ -131,37 +129,82 @@ func Resolve(ctx context.Context, agent, root string, log ProbeLog) (Candidate, 
 	if ok {
 		return cached, nil
 	}
-	type observed struct {
+	type probeResult struct {
 		raw string
 		err error
 	}
-	observations := map[string]observed{}
-	var observationLock sync.Mutex
-	probe := func(ctx context.Context, path string) (string, error) {
-		raw, err := Probe(ctx, path, DiscoveryTimeout, log)
-		observationLock.Lock()
-		observations[path] = observed{raw, err}
-		observationLock.Unlock()
-		return raw, err
+	results := make([]probeResult, len(paths))
+	probe := func(i int) {
+		raw, err := Probe(ctx, paths[i], DiscoveryTimeout, log)
+		results[i] = probeResult{raw, err}
 	}
-	path, version, err := Select(ctx, paths, probe)
-	if err != nil {
-		// An opaque custom executable remains usable, but a known prerelease is never selected automatically.
-		for _, candidate := range paths {
-			result := observations[candidate]
-			raw := result.raw
-			if result.err != nil {
-				continue
-			}
-			match := versionPattern.FindStringSubmatch(raw)
-			if len(match) == 2 && strings.Contains(strings.SplitN(match[1], "+", 2)[0], "-") {
-				continue
-			}
-			return Candidate{Path: candidate, Version: raw}, nil
+	managedCodex := root != "" && agent == "codex"
+	if managedCodex {
+		var wg sync.WaitGroup
+		for i := range paths {
+			wg.Go(func() { probe(i) })
 		}
-		return Candidate{}, err
+		wg.Wait()
 	}
-	selected := Candidate{Path: path, Version: version}
+	var selected Candidate
+	var firstErr, nativeErr error
+	var selectedStable string
+	for i, p := range paths {
+		if ctx.Err() != nil {
+			if firstErr == nil {
+				firstErr = ctx.Err()
+			}
+			break
+		}
+		if !managedCodex {
+			probe(i)
+		}
+		r := results[i]
+		if r.err != nil {
+			if firstErr == nil {
+				firstErr = r.err
+			}
+			if nativeErr == nil && r.raw != "" {
+				nativeErr = r.err
+			}
+			continue
+		}
+		if !managedCodex {
+			selected = Candidate{Path: p, Version: r.raw}
+			break
+		}
+		// Within a distribution type prefer the newest stable managed Codex.
+		if selected.Path != "" && !nodeWrapper(selected.Path) && nodeWrapper(p) {
+			break
+		}
+		stable, err := StableVersion(r.raw)
+		if err != nil {
+			if versionPattern.MatchString(r.raw) {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			if selected.Path == "" {
+				selected = Candidate{Path: p, Version: r.raw}
+			}
+			continue
+		}
+		cmpVersion, _ := CompareVersions(stable, selectedStable)
+		if selectedStable == "" || cmpVersion > 0 {
+			selected = Candidate{Path: p, Version: stable}
+			selectedStable = stable
+		}
+	}
+	if nativeErr != nil {
+		firstErr = nativeErr
+	}
+	if selected.Path == "" {
+		return Candidate{Path: paths[0]}, firstErr
+	}
+	if firstErr != nil {
+		selected.Warning = firstErr.Error()
+	}
 	selections.Lock()
 	selections.items[key.String()] = selected
 	selections.Unlock()
@@ -196,7 +239,12 @@ func candidates(agent, root string) []string {
 		}
 		path, _ = filepath.Abs(path)
 		real, err := filepath.EvalSymlinks(path)
-		if err != nil || seen[real] {
+		// Windows can open a junction child even when EvalSymlinks cannot
+		// normalize its target. Keep the usable spelling in that case.
+		if err != nil {
+			real = path
+		}
+		if seen[real] {
 			return
 		}
 		seen[real] = true
@@ -207,35 +255,35 @@ func candidates(agent, root string) []string {
 			add(filepath.Join(ActiveDir(root, agent), rel))
 		}
 	}
-	if agent != "codex" {
-		if path, err := exec.LookPath(agent); err == nil {
-			add(path)
+	if agent == "pi" {
+		for _, rel := range ManagedExecutables(agent) {
+			add(filepath.Join(ActiveDir(UserInstallRoot(), agent), rel))
 		}
-		return paths
 	}
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
-		if dir != "" {
+		if filepath.IsAbs(dir) {
 			add(filepath.Join(dir, name))
 			if runtime.GOOS == "windows" {
 				add(filepath.Join(dir, agent+".cmd"))
 			}
 		}
 	}
-	return paths
-}
-
-func resolveFallback(agent string) (string, bool) {
-	for _, candidate := range fallbackPaths(agent, runtime.GOOS) {
-		info, err := os.Stat(candidate)
-		if err != nil || info.IsDir() {
-			continue
-		}
-		if runtime.GOOS != "windows" && info.Mode()&0111 == 0 {
-			continue
-		}
-		return candidate, true
+	for _, p := range fallbackPaths(agent, runtime.GOOS) {
+		add(p)
 	}
-	return "", false
+	// GUI applications inherit the system PATH but usually omit Homebrew.
+	if runtime.GOOS == "darwin" && slices.Contains(filepath.SplitList(os.Getenv("PATH")), "/usr/bin") {
+		add(filepath.Join("/opt/homebrew/bin", name))
+		add(filepath.Join("/usr/local/bin", name))
+	}
+	wrapper := map[string]int{}
+	for _, p := range paths {
+		if nodeWrapper(p) {
+			wrapper[p] = 1
+		}
+	}
+	slices.SortStableFunc(paths, func(a, b string) int { return cmp.Compare(wrapper[a], wrapper[b]) })
+	return paths
 }
 
 // unixFallbackDirs are per-agent install dirs under home, after ~/.local/bin,
@@ -278,13 +326,71 @@ func fallbackPaths(agent, goos string) []string {
 		case "codex":
 			paths = append(paths, filepath.Join(localAppData, "Programs", "OpenAI", "Codex", "bin", "codex.exe"))
 		case "agy":
-			paths = append(paths, filepath.Join(localAppData, "Programs", "Antigravity", "bin", "agy.exe"))
+			paths = append(paths, filepath.Join(localAppData, "agy", "bin", "agy.exe"), filepath.Join(localAppData, "Programs", "Antigravity", "bin", "agy.exe"))
 		case "pi":
 			paths = append(paths, filepath.Join(localAppData, "sessionman", "node", "pi.cmd"))
 		}
 	}
-	if appData != "" && agent == "pi" {
-		paths = append(paths, filepath.Join(appData, "npm", "pi.cmd"))
+	if appData != "" {
+		paths = append(paths, filepath.Join(appData, "npm", agent+".cmd"))
 	}
 	return paths
+}
+
+// Snapshot records executable identities before invoking a native installer.
+func Snapshot(agent string) map[string]os.FileInfo {
+	before := map[string]os.FileInfo{}
+	for _, p := range candidates(agent, "") {
+		before[p], _ = os.Stat(p)
+	}
+	return before
+}
+
+// Installed probes changed candidates first, including installations outside PATH.
+func Installed(ctx context.Context, agent, version string, before map[string]os.FileInfo) (Candidate, error) {
+	paths := candidates(agent, "")
+	var changed []string
+	for _, p := range paths {
+		info, err := os.Stat(p)
+		old := before[p]
+		if err == nil && (old == nil || !os.SameFile(old, info) || !old.ModTime().Equal(info.ModTime()) || old.Size() != info.Size()) {
+			changed = append(changed, p)
+		}
+	}
+	if len(changed) > 0 {
+		paths = changed
+	}
+	var firstErr error
+	pinned, _ := StableVersion(strings.TrimPrefix(version, "rust-"))
+	for _, p := range paths {
+		raw, err := Probe(ctx, p, DiscoveryTimeout, nil)
+		if err == nil && pinned != "" {
+			if cmp, e := CompareVersions(pinned, raw); e != nil || cmp != 0 {
+				err = fmt.Errorf("%s has version %s, expected %s", p, raw, version)
+			}
+		}
+		if err == nil {
+			return Candidate{Path: p, Version: raw}, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	if firstErr != nil {
+		return Candidate{}, firstErr
+	}
+	return Candidate{}, fmt.Errorf("%s: %w", agent, exec.ErrNotFound)
+}
+
+// UserInstallRoot holds standalone releases when no managed root was requested.
+func UserInstallRoot() string {
+	dir := os.Getenv("XDG_DATA_HOME")
+	if runtime.GOOS == "windows" {
+		dir = os.Getenv("LOCALAPPDATA")
+	}
+	if dir == "" {
+		home, _ := os.UserHomeDir()
+		dir = filepath.Join(home, ".local", "share")
+	}
+	return filepath.Join(dir, "sessionman", "cli")
 }

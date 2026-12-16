@@ -3,6 +3,8 @@ package subagents
 import (
 	"bytes"
 	"encoding/json"
+	"math"
+	"math/bits"
 )
 
 // ExtractContextTokens extracts the current single-request context window token
@@ -148,18 +150,46 @@ func nonNeg(v int) int {
 	return v
 }
 
-// ContextNotifyStep returns the +20% notification step and milestone percentage
-// for tokens relative to threshold:
-//   - threshold <= 0 or tokens < threshold -> (0, 0)
-//   - 100% <= pct < 120% -> (1, 100)
-//   - 120% <= pct < 140% -> (2, 120)
-//   - 140% <= pct < 160% -> (3, 140)
-//   - etc.
+// ContextNotifyStep returns the highest context notification milestone reached.
+// It returns (0, 0) below 120% or when threshold is disabled (<= 0),
+// (1, 120) from 120% to below 300%, (2, 300) from 300% to below 1000%,
+// and (3, 1000) at 1000% or above.
 func ContextNotifyStep(tokens, threshold int) (step int, milestonePct int) {
 	if threshold <= 0 || tokens < threshold {
 		return 0, 0
 	}
-	step = 1 + int((int64(tokens)-int64(threshold))*5/int64(threshold))
-	milestonePct = 100 + (step-1)*20
-	return step, milestonePct
+	used, optimal := int64(tokens), int64(threshold)
+	// used*5 >= optimal*6 iff used-optimal >= ceil(optimal/5).
+	// Compare without multiplying either token count to avoid overflow.
+	if used-optimal < (optimal-1)/5+1 {
+		return 0, 0
+	}
+	switch ratio := used / optimal; {
+	case ratio >= 10:
+		return 3, 1000
+	case ratio >= 3:
+		return 2, 300
+	default:
+		return 1, 120
+	}
+}
+
+// ContextUsagePercent returns floor(tokens * 100 / threshold) without
+// overflowing intermediate multiplication. Returns 0 when tokens <= 0 or
+// threshold <= 0, and saturates at math.MaxInt if the percentage itself
+// exceeds math.MaxInt.
+func ContextUsagePercent(tokens, threshold int) int {
+	if tokens <= 0 || threshold <= 0 {
+		return 0
+	}
+	hi, lo := bits.Mul64(uint64(tokens), 100)
+	den := uint64(threshold)
+	if hi >= den {
+		return math.MaxInt
+	}
+	q, _ := bits.Div64(hi, lo, den)
+	if q > uint64(math.MaxInt) {
+		return math.MaxInt
+	}
+	return int(q)
 }

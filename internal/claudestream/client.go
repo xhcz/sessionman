@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -43,13 +44,13 @@ type Client struct {
 }
 
 type turn struct {
-	done              chan struct{}
-	finished          bool
-	resultSeen        bool
-	sawAssistantUsage bool
-	cancelled         bool
-	failed            bool
-	res               headless.TurnResult
+	done               chan struct{}
+	finished           bool
+	resultSeen         bool
+	sawAssistantUsage  bool
+	interruptRequested bool
+	failed             bool
+	res                headless.TurnResult
 }
 
 func New(stream *runtime.Stream, resume string, h headless.Handlers) *Client {
@@ -101,6 +102,7 @@ type event struct {
 	SessionID string          `json:"session_id"`
 	IsError   bool            `json:"is_error"`
 	Result    string          `json:"result"`
+	Errors    []string        `json:"errors"`
 	Usage     json.RawMessage `json:"usage"`
 	Message   struct {
 		Usage json.RawMessage `json:"usage"`
@@ -195,11 +197,15 @@ func (c *Client) observe(line string) {
 				onUsage = c.h.OnUsage
 			}
 			switch {
-			case t.cancelled:
+			case ev.Subtype == "interrupted" || ev.Subtype == "cancelled" ||
+				(ev.IsError && (ev.Result == "Interrupted by user" || slices.Contains(ev.Errors, "Interrupted by user"))):
 				t.res.Cancelled, t.res.Completed = true, false
 			case !t.res.Completed:
 				t.failed = true
 				t.res.Failure = ev.Result
+				if t.res.Failure == "" {
+					t.res.Failure = strings.Join(ev.Errors, "; ")
+				}
 				if t.res.Failure == "" {
 					t.res.Failure = ev.Subtype
 				}
@@ -262,7 +268,7 @@ func (c *Client) rearmLocked() {
 	}
 	var delay time.Duration
 	switch {
-	case t.cancelled || t.failed:
+	case t.failed:
 		delay = c.grace
 	case len(c.tasks) > 0:
 		return
@@ -278,7 +284,7 @@ func (c *Client) rearmLocked() {
 		if c.timerGen != gen || c.turn != t || t.finished || !t.resultSeen {
 			return
 		}
-		if len(c.tasks) > 0 && !t.cancelled && !t.failed {
+		if len(c.tasks) > 0 && !t.failed {
 			return
 		}
 		c.notified = false
@@ -355,7 +361,7 @@ func (c *Client) Steer(ctx context.Context, message string) (string, error) {
 	t := c.turn
 	// A result with background tasks still running means the CLI is between turns:
 	// the message opens a new one this Turn call then waits for.
-	if t == nil || t.finished || t.cancelled || (t.resultSeen && len(c.tasks) == 0) {
+	if t == nil || t.finished || t.interruptRequested || (t.resultSeen && len(c.tasks) == 0) {
 		c.mu.Unlock()
 		return headless.Idle, nil
 	}
@@ -383,7 +389,7 @@ func (c *Client) Cancel() error {
 		c.mu.Unlock()
 		return nil
 	}
-	t.cancelled = true
+	t.interruptRequested = true
 	c.requests++
 	id := fmt.Sprintf("sm-interrupt-%d", c.requests)
 	c.mu.Unlock()
@@ -391,5 +397,11 @@ func (c *Client) Cancel() error {
 	if err != nil {
 		return err
 	}
-	return c.write(string(raw))
+	err = c.write(string(raw))
+	if err != nil {
+		c.mu.Lock()
+		t.interruptRequested = false
+		c.mu.Unlock()
+	}
+	return err
 }

@@ -11,16 +11,17 @@ import (
 // Control protocol: one line-JSON request and one response per connection on the daemon's
 // unix socket.
 type controlRequest struct {
-	Op       string `json:"op"` // send | stop | status | message | trim
-	Message  string `json:"message,omitempty"`
-	Delivery string `json:"delivery,omitempty"` // steer | queued
+	Op             string `json:"op"` // start | send | stop | status | message | trim
+	Message        string `json:"message,omitempty"`
+	Delivery       string `json:"delivery,omitempty"` // steer | queued
+	TimeoutSeconds *int64 `json:"timeout_seconds,omitempty"`
 }
 
 type controlResponse struct {
 	OK                   bool   `json:"ok"`
 	Error                string `json:"error,omitempty"`
 	Disposition          string `json:"disposition,omitempty"` // send: steered | queued | started
-	State                string `json:"state,omitempty"`       // status: running | idle
+	State                string `json:"state,omitempty"`       // status: starting | running | idle | failed | cancelled
 	Seq                  int    `json:"seq,omitempty"`
 	HadWork              bool   `json:"had_work,omitempty"`  // stop: anything was running or queued
 	Cancelled            bool   `json:"cancelled,omitempty"` // stop: cancellation confirmed

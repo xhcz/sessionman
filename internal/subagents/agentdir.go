@@ -15,9 +15,11 @@ import (
 // AgentMeta is the durable identity of one ExternalSubagent, written by the thin shell at Start
 // and updated by its daemon (native session, socket). It is the cold-resume source of truth.
 type AgentMeta struct {
+	FirstTurnPending    bool           `json:"first_turn_pending,omitempty"`
 	ID                  string         `json:"id"`
 	Name                string         `json:"name,omitempty"`
 	Preset              presets.Preset `json:"preset"`
+	TimeoutSeconds      int64          `json:"timeout_seconds,omitempty"`
 	Mode                string         `json:"mode"`
 	Cwd                 string         `json:"cwd"`
 	Session             string         `json:"session,omitempty"`
@@ -25,13 +27,15 @@ type AgentMeta struct {
 	Worktree            *Worktree      `json:"worktree,omitempty"`
 	ConnectionID        string         `json:"connection_id"`
 	OwnerID             string         `json:"owner_id"`
+	OwnerLease          string         `json:"owner_lease,omitempty"`
+	OwnerLeaseID        string         `json:"owner_lease_id,omitempty"`
 	OwnerPID            int            `json:"owner_pid"`
 	DelegationDepth     int            `json:"delegation_depth"`
 	AxBinary            string         `json:"ax_binary,omitempty"`
 	Socket              string         `json:"socket"`
 	Created             string         `json:"created"`
 	ContextTokens       int            `json:"context_tokens,omitempty"`
-	ContextNotifiedStep int            `json:"context_notified_step,omitempty"`
+	ContextNotifiedStep int            `json:"context_milestone_step,omitempty"`
 }
 
 // AgentDir is the daemon state directory of one ExternalSubagent. Note that
@@ -109,15 +113,33 @@ func ReadMeta(dir string) (AgentMeta, error) {
 	if err != nil {
 		return meta, err
 	}
-	if err := json.Unmarshal(data, &meta); err != nil {
+	stored := struct {
+		*AgentMeta
+		ContextMilestoneStep      *int `json:"context_milestone_step"`
+		LegacyContextNotifiedStep int  `json:"context_notified_step"`
+	}{AgentMeta: &meta}
+	if err := json.Unmarshal(data, &stored); err != nil {
 		return meta, fmt.Errorf("invalid agent meta %s: %w", metaPath(dir), err)
+	}
+	if stored.ContextMilestoneStep != nil {
+		meta.ContextNotifiedStep = *stored.ContextMilestoneStep
+	} else {
+		// The legacy watermark started at 100% (step 1) and advanced every 20%.
+		switch {
+		case stored.LegacyContextNotifiedStep >= 46: // 1000%
+			meta.ContextNotifiedStep = 3
+		case stored.LegacyContextNotifiedStep >= 11: // 300%
+			meta.ContextNotifiedStep = 2
+		case stored.LegacyContextNotifiedStep >= 2: // 120%
+			meta.ContextNotifiedStep = 1
+		}
 	}
 	return meta, nil
 }
 
 func WriteMeta(dir string, meta AgentMeta) error {
 	if meta.Created == "" {
-		meta.Created = time.Now().UTC().Format(time.RFC3339)
+		meta.Created = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 	data, err := json.Marshal(meta)
 	if err != nil {
@@ -138,6 +160,13 @@ func socketPath(dir, id string) string {
 		short = short[len(short)-8:]
 	}
 	return filepath.Join(os.TempDir(), "ax-"+short+".sock")
+}
+
+func validateSocketPath(path string) error {
+	if path == "" || len(path) > 100 {
+		return fmt.Errorf("invalid control socket path (%d bytes): %s", len(path), path)
+	}
+	return nil
 }
 
 func writeFileAtomic(path string, data []byte) error {

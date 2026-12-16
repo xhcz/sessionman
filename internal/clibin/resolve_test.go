@@ -3,9 +3,11 @@ package clibin
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -122,6 +124,90 @@ func TestResolveFallsBackToAgentInstallDirs(t *testing.T) {
 		}
 		if cand.Path != target {
 			t.Fatalf("Resolve(%s) = %q, want %q", tc.agent, cand.Path, target)
+		}
+	}
+}
+
+func TestResolutionPreservesFirstNativeErrorAndFallsBack(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fixtures")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SM_CLI_INSTALL_ROOT", "")
+	first, second := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", first+string(os.PathListSeparator)+second)
+	write := func(dir, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "agy"), []byte("#!/bin/sh\n"+body), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(first, "echo keychain-failure >&2;exit 1")
+	write(second, "echo second-error >&2;exit 2")
+	c, err := Resolve(t.Context(), "agy", "", nil)
+	if err == nil || !strings.Contains(err.Error(), "keychain-failure") || c.Path != filepath.Join(first, "agy") {
+		t.Fatalf("candidate=%v error=%v", c, err)
+	}
+	write(second, "echo 2.1.1")
+	c, err = Resolve(t.Context(), "agy", "", nil)
+	if err != nil || c.Path != filepath.Join(second, "agy") || c.Version != "2.1.1" || !strings.Contains(c.Warning, "keychain-failure") {
+		t.Fatalf("candidate=%v error=%v", c, err)
+	}
+}
+
+func TestNativeBeforeNodeWrapper(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fixtures")
+	}
+	binary, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash unavailable")
+	}
+	wrapper, native := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", wrapper+string(os.PathListSeparator)+native)
+	for _, name := range []string{"codex", "claude", "agy", "pi"} {
+		if err := os.WriteFile(filepath.Join(wrapper, name), []byte("#!/usr/bin/env node\nthrow Error('wrapper should not run')"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(native, name)
+		if err := os.Symlink(binary, p); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Resolve(t.Context(), name, "", nil)
+		if err != nil || c.Path != p {
+			t.Fatalf("%s: %v %v", name, c, err)
+		}
+	}
+}
+
+func TestInstallReturnsChangedExecutable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fixtures")
+	}
+	home, bin := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", bin)
+	t.Setenv("SM_CLI_INSTALL_ROOT", "")
+	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte("#!/bin/sh\necho 1.0.0"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	before := Snapshot("agy")
+	userBin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(userBin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	installed := filepath.Join(userBin, "agy")
+	for _, tc := range []struct {
+		body  string
+		valid bool
+	}{{"echo broken >&2;exit 1", false}, {"echo 1.5.30", true}} {
+		if err := os.WriteFile(installed, []byte("#!/bin/sh\n"+tc.body), 0755); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Installed(t.Context(), "agy", "1.5.30", before)
+		if tc.valid != (err == nil) || (tc.valid && c.Path != installed) {
+			t.Fatalf("%+v %v", c, err)
 		}
 	}
 }

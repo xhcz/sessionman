@@ -4,8 +4,8 @@
 .PHONY: smoke-mcp-presets smoke-presets smoke-mcp-effort-live smoke-mcp-isolation-live
 .PHONY: check-update-platforms e2e
 
-# Schema validation reuses the protocol module's ajv; empty when the module dir is unresolvable, and the smoke reports it skipped.
-SESSIONMAN_PROTOCOL_DIR ?= $(shell go list -m -f '{{.Dir}}' github.com/xhcz/sessionman/protocol/transcript 2>/dev/null)
+# Transcript smoke tests look for the schema and Ajv from this directory.
+SESSIONMAN_PROTOCOL_DIR ?= $(CURDIR)/protocol
 
 fmt:
 	gofmt -w cmd internal
